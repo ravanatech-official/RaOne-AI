@@ -380,10 +380,10 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
               });
               if (res.ok) {
                 const data = await res.json();
-                const link = `${window.location.origin}/api/super/share-room/${data.room?.roomId}`;
+                const link = `${window.location.origin}/?room=${data.room?.roomId}`;
                 await navigator.clipboard?.writeText(link).catch(() => {});
                 setRoomSharedUrl(link);
-                setTimeout(() => setRoomSharedUrl(null), 4500);
+                setTimeout(() => setRoomSharedUrl(null), 5000);
                 return;
               }
             } catch {

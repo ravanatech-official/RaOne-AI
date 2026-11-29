@@ -209,10 +209,11 @@ export const GoogleAIStudioWorkbench: React.FC<GoogleAIStudioWorkbenchProps> = (
   const [isFixingAudit, setIsFixingAudit] = useState<boolean>(false);
   const [isSyncingDeps, setIsSyncingDeps] = useState<boolean>(false);
   const [isProToolsOpen, setIsProToolsOpen] = useState<boolean>(false);
-  const [proTab, setProTab] = useState<'audit' | 'erd' | 'diff'>('audit');
+  const [proTab, setProTab] = useState<'audit' | 'erd' | 'diff' | 'bridge'>('audit');
   const [proAuditRes, setProAuditRes] = useState<any>(null);
   const [proErdRes, setProErdRes] = useState<any>(null);
   const [proDiffRes, setProDiffRes] = useState<any>(null);
+  const [proBridgeRes, setProBridgeRes] = useState<any>(null);
   const [proBusy, setProBusy] = useState<boolean>(false);
 
   // Keys & Local llama.cpp Config State
@@ -1619,7 +1620,7 @@ export const GoogleAIStudioWorkbench: React.FC<GoogleAIStudioWorkbenchProps> = (
     const previousText = builtApp.versions?.[0]?.code || builtApp.code || '';
     const currentText = isCodeDirty ? bundleFilesToHtml(draftFiles) : builtApp.code || '';
     try {
-      const [aRes, eRes, dRes] = await Promise.all([
+      const [aRes, eRes, dRes, bRes] = await Promise.all([
         fetch('/api/super/code/audit-pro', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1635,10 +1636,16 @@ export const GoogleAIStudioWorkbench: React.FC<GoogleAIStudioWorkbenchProps> = (
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ before: previousText, after: currentText }),
         }),
+        fetch('/api/super/code/mock-to-real', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: filesMap }),
+        }),
       ]);
       if (aRes.ok) setProAuditRes(await aRes.json());
       if (eRes.ok) setProErdRes(await eRes.json());
       if (dRes.ok) setProDiffRes(await dRes.json());
+      if (bRes.ok) setProBridgeRes(await bRes.json());
     } catch {
       showToast('Could not run Code Pro checks.');
     } finally {
@@ -1700,8 +1707,8 @@ export const GoogleAIStudioWorkbench: React.FC<GoogleAIStudioWorkbenchProps> = (
                 <ShieldCheck className="w-4 h-4 text-emerald-400" />
                 <span>Code Studio Pro Inspector · {builtApp.title}</span>
               </div>
-              <div className="flex items-center gap-1.5">
-                {(['audit', 'erd', 'diff'] as const).map((t) => (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(['audit', 'erd', 'diff', 'bridge'] as const).map((t) => (
                   <button
                     key={t}
                     type="button"
@@ -1710,7 +1717,13 @@ export const GoogleAIStudioWorkbench: React.FC<GoogleAIStudioWorkbenchProps> = (
                       proTab === t ? 'bg-[#8AB4F8] text-[#111]' : 'bg-[#23252A] text-[#C4C7C5]'
                     }`}
                   >
-                    {t === 'audit' ? 'WCAG & SRI Audit' : t === 'erd' ? 'Database ERD' : 'Version Diff'}
+                    {t === 'audit'
+                      ? 'WCAG & SRI Audit'
+                      : t === 'erd'
+                      ? 'Database ERD'
+                      : t === 'diff'
+                      ? 'Version Diff'
+                      : 'Mock→Real API'}
                   </button>
                 ))}
                 <button
@@ -1797,10 +1810,62 @@ export const GoogleAIStudioWorkbench: React.FC<GoogleAIStudioWorkbenchProps> = (
                     </div>
                   )}
                 </div>
+              ) : proTab === 'diff' ? (
+                <div className="space-y-2">
+                  <div className="text-[#9AA0A6]">
+                    Changes: <span className="text-emerald-400">+{proDiffRes?.added || 0}</span> ·{' '}
+                    <span className="text-rose-400">-{proDiffRes?.removed || 0}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-black border border-[#2C2F36] font-mono text-[11px] overflow-x-auto max-h-[55vh] space-y-0.5">
+                    {(proDiffRes?.lines || []).length === 0 ? (
+                      <div className="text-slate-400">No line changes detected against initial snapshot.</div>
+                    ) : (
+                      (proDiffRes?.lines || []).slice(0, 250).map((l: any, i: number) => (
+                        <div
+                          key={i}
+                          className={
+                            l.type === 'add'
+                              ? 'text-emerald-300 bg-emerald-950/30 px-1'
+                              : l.type === 'remove'
+                              ? 'text-rose-300 bg-rose-950/30 px-1'
+                              : 'text-slate-400 px-1'
+                          }
+                        >
+                          {l.type === 'add' ? '+ ' : l.type === 'remove' ? '- ' : '  '}
+                          {l.text}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
               ) : (
-                <pre className="p-3 rounded-xl bg-black border border-[#2C2F36] font-mono text-[11px] text-slate-200 whitespace-pre-wrap overflow-x-auto">
-                  {proDiffRes?.unifiedDiff || 'No line changes detected against initial snapshot.'}
-                </pre>
+                <div className="space-y-3">
+                  <div className="p-3 rounded-xl bg-[#1A1D22] border border-[#2C2F36] space-y-1">
+                    <div className="font-semibold text-white">
+                      Detected Client Endpoints ({(proBridgeRes?.detectedEndpoints || []).length})
+                    </div>
+                    <div className="text-sky-300 font-mono text-[11px]">
+                      {(proBridgeRes?.detectedEndpoints || []).join(', ')}
+                    </div>
+                    <div className="text-[#9AA0A6]">{proBridgeRes?.updatedClientHint}</div>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-white">Synthesized Express Backend Bridge</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(proBridgeRes?.backendRouteCode || '').catch(() => {});
+                        showToast('Backend API route code copied!');
+                      }}
+                      className="px-2.5 py-1 rounded bg-[#2A2D34] hover:bg-[#383C45] text-white text-[11px]"
+                    >
+                      Copy Code
+                    </button>
+                  </div>
+                  <pre className="p-3 rounded-xl bg-black border border-[#2C2F36] font-mono text-[11px] text-emerald-200 whitespace-pre-wrap overflow-x-auto max-h-[45vh]">
+                    {proBridgeRes?.backendRouteCode || 'No routes generated yet.'}
+                  </pre>
+                </div>
               )}
             </div>
           </div>

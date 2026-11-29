@@ -18,13 +18,14 @@ import {
   Terminal,
 } from 'lucide-react';
 
-type SuperTab = 'health' | 'cost' | 'workflows' | 'audit' | 'tour';
+type SuperTab = 'health' | 'cost' | 'pro' | 'workflows' | 'audit' | 'tour';
 
 interface SuperControlCenterModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialTab?: SuperTab;
   onOpenJarvis?: (tab: 'live' | 'agent' | 'memory') => void;
+  onOpenShareRoom?: (roomId: string) => void;
 }
 
 export const SuperControlCenterModal: React.FC<SuperControlCenterModalProps> = ({
@@ -32,6 +33,7 @@ export const SuperControlCenterModal: React.FC<SuperControlCenterModalProps> = (
   onClose,
   initialTab = 'health',
   onOpenJarvis,
+  onOpenShareRoom,
 }) => {
   const [tab, setTab] = useState<SuperTab>(initialTab);
   const [loading, setLoading] = useState(false);
@@ -44,6 +46,18 @@ export const SuperControlCenterModal: React.FC<SuperControlCenterModalProps> = (
   const [highContrast, setHighContrast] = useState<boolean>(() =>
     typeof document !== 'undefined' && document.documentElement.dataset.highContrast === 'true'
   );
+
+  // Pro Vault & Studio Tools (Logics 41-70)
+  const [dedupData, setDedupData] = useState<any>(null);
+  const [expiringTitle, setExpiringTitle] = useState('Executive Spec Pack');
+  const [expiringPassword, setExpiringPassword] = useState('');
+  const [expiringRes, setExpiringRes] = useState<any>(null);
+  const [contractInput, setContractInput] = useState(
+    'This service agreement includes unlimited liability and shall auto-renew annually unless terminated 60 days prior.'
+  );
+  const [contractRes, setContractRes] = useState<any>(null);
+  const [safetyPrompt, setSafetyPrompt] = useState('Modern minimalist coffee shop logo with crisp geometric monogram');
+  const [safetyRes, setSafetyRes] = useState<any>(null);
 
   // Workflows & OpenAPI & MCP (Logics 67–70)
   const [rules, setRules] = useState<any[]>([]);
@@ -213,6 +227,7 @@ export const SuperControlCenterModal: React.FC<SuperControlCenterModalProps> = (
               [
                 ['health', 'Health Check'],
                 ['cost', 'Blaze & Cache'],
+                ['pro', 'Vault & Docs Pro'],
                 ['workflows', 'Workflows & MCP'],
                 ['audit', 'Audit Chain'],
                 ['tour', 'Tour & Share'],
@@ -339,6 +354,156 @@ export const SuperControlCenterModal: React.FC<SuperControlCenterModalProps> = (
                 >
                   {highContrast ? 'Enabled' : 'Enable Contrast'}
                 </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'pro' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Files Library Dedup + Expiring Share Links */}
+              <div className="lg:col-span-6 space-y-4">
+                <div className="p-4 rounded-xl bg-[#101726] border border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-white">
+                      Library SHA-256 Deduplication Scan
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await fetch('/api/super/library/dedup');
+                        if (res.ok) setDedupData(await res.json());
+                      }}
+                      className="px-3 py-1 rounded-lg bg-sky-500 text-slate-950 text-xs font-semibold"
+                    >
+                      Scan Vault
+                    </button>
+                  </div>
+                  {dedupData && (
+                    <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300">
+                      Checked {dedupData.totalChecked} assets · {dedupData.duplicates?.length || 0} duplicate(s) ·{' '}
+                      {Math.round((dedupData.reclaimableBytes || 0) / 1024)} KB reclaimable
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-4 rounded-xl bg-[#101726] border border-slate-800 space-y-2.5">
+                  <div className="text-xs font-semibold text-white">
+                    24h Password-Protected Asset Share Link
+                  </div>
+                  <input
+                    type="text"
+                    value={expiringTitle}
+                    onChange={(e) => setExpiringTitle(e.target.value)}
+                    placeholder="Asset title"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                  />
+                  <input
+                    type="password"
+                    value={expiringPassword}
+                    onChange={(e) => setExpiringPassword(e.target.value)}
+                    placeholder="Optional access password"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await fetch('/api/super/library/share-expiring', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          assetTitle: expiringTitle,
+                          assetUrl: window.location.origin,
+                          ttlHours: 24,
+                          password: expiringPassword || undefined,
+                        }),
+                      });
+                      if (res.ok) setExpiringRes(await res.json());
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold"
+                  >
+                    Generate 24h Signed Link
+                  </button>
+                  {expiringRes && (
+                    <div className="p-2.5 rounded-lg bg-slate-950 border border-emerald-500/40 text-[11px] text-emerald-300 font-mono">
+                      Token: {expiringRes.shareId} · Expires {new Date(expiringRes.expiresAt).toLocaleString()}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Contract Risk Analyzer + Creative Safety Guard */}
+              <div className="lg:col-span-6 space-y-4">
+                <div className="p-4 rounded-xl bg-[#101726] border border-slate-800 space-y-2.5">
+                  <div className="text-xs font-semibold text-white">
+                    Contract Clause Risk Highlighter
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={contractInput}
+                    onChange={(e) => setContractInput(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-xs text-slate-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await fetch('/api/super/docs/contract-risk', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ contractText: contractInput }),
+                      });
+                      if (res.ok) setContractRes(await res.json());
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-amber-400 text-slate-950 text-xs font-semibold"
+                  >
+                    Analyze Contract Risks
+                  </button>
+                  {contractRes && (
+                    <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] space-y-1">
+                      <div className="font-semibold text-amber-300">
+                        Risk Score: {contractRes.riskScore}/100 ({contractRes.findings?.length || 0} findings)
+                      </div>
+                      {(contractRes.findings || []).map((f: any, idx: number) => (
+                        <div key={idx} className="text-slate-300">
+                          • [{f.severity}] {f.clauseType}: {f.recommendation}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-4 rounded-xl bg-[#101726] border border-slate-800 space-y-2.5">
+                  <div className="text-xs font-semibold text-white">
+                    Creative Brand Safety &amp; Negative-Prompt Guard
+                  </div>
+                  <input
+                    type="text"
+                    value={safetyPrompt}
+                    onChange={(e) => setSafetyPrompt(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await fetch('/api/super/creative/safety-check', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ prompt: safetyPrompt, seedKey: 'brand_seed' }),
+                      });
+                      if (res.ok) setSafetyRes(await res.json());
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-sky-500 text-slate-950 text-xs font-semibold"
+                  >
+                    Run Safety &amp; Seed Lock
+                  </button>
+                  {safetyRes && (
+                    <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300 space-y-1">
+                      <div className={safetyRes.safe ? 'text-emerald-400' : 'text-rose-400'}>
+                        Status: {safetyRes.safe ? 'Commercial Safe' : 'Policy Warning'} · Seed #{safetyRes.deterministicSeed}
+                      </div>
+                      <div className="text-slate-400">Negative Guard: {safetyRes.negativePrompt}</div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -588,21 +753,33 @@ export const SuperControlCenterModal: React.FC<SuperControlCenterModalProps> = (
                 </form>
 
                 {createdRoom && (
-                  <div className="p-3 rounded-xl bg-slate-950 border border-emerald-500/40 text-xs space-y-1.5">
-                    <div className="text-emerald-300 font-semibold">
-                      Room Ready: {createdRoom.roomId}
+                  <div className="p-3 rounded-xl bg-slate-950 border border-emerald-500/40 text-xs space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-emerald-300 font-semibold">
+                        Room Ready: {createdRoom.roomId}
+                      </span>
+                      {onOpenShareRoom && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenShareRoom(createdRoom.roomId);
+                          }}
+                          className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 font-semibold text-[11px]"
+                        >
+                          Open Room
+                        </button>
+                      )}
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-[11px] text-slate-300 truncate">
-                        {`${window.location.origin}/api/super/share-room/${createdRoom.roomId}`}
+                        {`${window.location.origin}/?room=${createdRoom.roomId}`}
                       </span>
                       <button
                         type="button"
                         onClick={() => {
                           navigator.clipboard
-                            ?.writeText(
-                              `${window.location.origin}/api/super/share-room/${createdRoom.roomId}`
-                            )
+                            ?.writeText(`${window.location.origin}/?room=${createdRoom.roomId}`)
                             .catch(() => {});
                           setCopiedId(true);
                           setTimeout(() => setCopiedId(false), 2000);

@@ -16,6 +16,8 @@ import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal.tsx'
 import { OfflineIndicator } from './components/PWAInstallBanner.tsx';
 import { CommandPaletteModal, type CommandPaletteAction } from './components/CommandPaletteModal.tsx';
 import { SuperControlCenterModal } from './components/SuperControlCenterModal.tsx';
+import { ShareRoomModal } from './components/ShareRoomModal.tsx';
+import { enqueueOfflineAction, flushOfflineQueue } from './utils/offlineQueue.ts';
 import { useRaOneVoice } from './hooks/useRaOneVoice.ts';
 import { Conversation, ChatMessage, ProjectItem } from './types/index.ts';
 import { subscribeToAuth } from './lib/firebase.ts';
@@ -167,7 +169,19 @@ export default function App() {
   const [jarvisInitialTab, setJarvisInitialTab] = useState<'live' | 'agent' | 'memory'>('live');
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [isSuperCenterOpen, setIsSuperCenterOpen] = useState<boolean>(false);
-  const [superCenterTab, setSuperCenterTab] = useState<'health' | 'cost' | 'workflows' | 'audit' | 'tour'>('health');
+  const [superCenterTab, setSuperCenterTab] = useState<'health' | 'cost' | 'pro' | 'workflows' | 'audit' | 'tour'>('health');
+  const [activeShareRoomId, setActiveShareRoomId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const param = new URLSearchParams(window.location.search).get('room');
+    return param && /^[a-zA-Z0-9_-]{4,64}$/.test(param) ? param : null;
+  });
+  const [tourDismissed, setTourDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('raone_tour_seen_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const closeSidebarIfMobile = useCallback(() => {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -200,7 +214,18 @@ export default function App() {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       const isMod = e.ctrlKey || e.metaKey;
       const target = e.target as HTMLElement | null;
-      const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
+      const isInput =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
+      // /: Open Universal Command Palette when not typing inside an input
+      if (e.key === '/' && !isInput && !isMod && !e.altKey) {
+        e.preventDefault();
+        setIsCommandPaletteOpen(true);
+        return;
+      }
 
       // Ctrl+Shift+K / Cmd+Shift+K: Open Super System Center
       if (isMod && e.shiftKey && e.key.toLowerCase() === 'k') {
@@ -394,9 +419,17 @@ export default function App() {
     const unsubDemo = subscribeToDemoSession((session) => {
       setDemoSession(session);
     });
+    const onOnlineSync = () => {
+      flushOfflineQueue().catch(() => {});
+    };
+    window.addEventListener('online', onOnlineSync);
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      flushOfflineQueue().catch(() => {});
+    }
     return () => {
       unsubscribe();
       unsubDemo();
+      window.removeEventListener('online', onOnlineSync);
     };
   }, []);
 
@@ -871,12 +904,19 @@ export default function App() {
         setConversations((prev) => [newConversation, ...prev]);
         setActiveId(currentConvId);
 
-        // Async save to backend
+        // Async save to backend (queue automatically if offline)
         fetch('/api/conversations', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(newConversation),
-        }).catch((err) => console.warn('Could not save conversation to backend:', err));
+        }).catch(() => {
+          enqueueOfflineAction({
+            endpoint: '/api/conversations',
+            method: 'POST',
+            body: newConversation as unknown as Record<string, unknown>,
+            label: `Sync chat: ${autoTitle}`,
+          });
+        });
       } else {
         setConversations((prev) =>
           prev.map((c) =>
@@ -1004,7 +1044,14 @@ export default function App() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(updatedConv),
-              }).catch(() => {});
+              }).catch(() => {
+                enqueueOfflineAction({
+                  endpoint: '/api/conversations',
+                  method: 'POST',
+                  body: updatedConv as unknown as Record<string, unknown>,
+                  label: `Sync reply in ${c.title}`,
+                });
+              });
               return updatedConv;
             }
             return c;
@@ -1093,7 +1140,13 @@ export default function App() {
   // Delete chat
   const handleDeleteConversation = (id: string) => {
     setConversations((prev) => prev.filter((c) => c.id !== id));
-    fetch(`/api/conversations/${id}`, { method: 'DELETE' }).catch(() => {});
+    fetch(`/api/conversations/${id}`, { method: 'DELETE' }).catch(() => {
+      enqueueOfflineAction({
+        endpoint: `/api/conversations/${id}`,
+        method: 'DELETE',
+        label: 'Delete conversation',
+      });
+    });
     if (activeId === id) {
       const remaining = conversations.filter((c) => c.id !== id);
       setActiveId(remaining[0]?.id || 'new');
@@ -1110,7 +1163,14 @@ export default function App() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: newTitle }),
-    }).catch(() => {});
+    }).catch(() => {
+      enqueueOfflineAction({
+        endpoint: `/api/conversations/${activeId}/rename`,
+        method: 'POST',
+        body: { title: newTitle },
+        label: `Rename chat to ${newTitle}`,
+      });
+    });
   };
 
   // Pin chat
@@ -1122,7 +1182,13 @@ export default function App() {
           : c
       )
     );
-    fetch(`/api/conversations/${id}/pin`, { method: 'POST' }).catch(() => {});
+    fetch(`/api/conversations/${id}/pin`, { method: 'POST' }).catch(() => {
+      enqueueOfflineAction({
+        endpoint: `/api/conversations/${id}/pin`,
+        method: 'POST',
+        label: 'Toggle pin conversation',
+      });
+    });
   };
 
   const handleShare = () => {
@@ -1346,9 +1412,42 @@ export default function App() {
                 </p>
               </div>
             ) : (
-              <h1 className="text-2xl sm:text-[32px] font-medium text-white mb-6 tracking-tight text-center select-none">
-                Where should we begin?
-              </h1>
+              <div className="flex flex-col items-center mb-6 gap-2.5">
+                <h1 className="text-2xl sm:text-[32px] font-medium text-white tracking-tight text-center select-none">
+                  Where should we begin?
+                </h1>
+                {!tourDismissed && (
+                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSuperCenterTab('tour');
+                        setIsSuperCenterOpen(true);
+                        try {
+                          localStorage.setItem('raone_tour_seen_v1', '1');
+                        } catch {}
+                        setTourDismissed(true);
+                      }}
+                      className="hover:underline font-medium"
+                    >
+                      30s Quick Tour · Press Ctrl+J for J.A.R.V.I.S. or / for Commands
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          localStorage.setItem('raone_tour_seen_v1', '1');
+                        } catch {}
+                        setTourDismissed(true);
+                      }}
+                      aria-label="Dismiss quick tour banner"
+                      className="text-slate-400 hover:text-white px-1"
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
             <ChatInputDock
               onSendMessage={handleSendMessage}
@@ -1764,6 +1863,17 @@ export default function App() {
             },
           },
           {
+            id: 'super-vault-pro',
+            label: 'Vault Dedup, Expiring Links & Contract Risk',
+            subtitle: 'SHA-256 deduplication, 24h password share links & legal risk highlighter',
+            keywords: 'dedup vault share link contract risk creative safety',
+            icon: 'super',
+            onRun: () => {
+              setSuperCenterTab('pro');
+              setIsSuperCenterOpen(true);
+            },
+          },
+          {
             id: 'settings',
             label: 'Open Settings Center',
             subtitle: 'Providers, BYOK Vault & Local Models',
@@ -1785,6 +1895,20 @@ export default function App() {
         onOpenJarvis={(t) => {
           setJarvisInitialTab(t);
           setIsJarvisModalOpen(true);
+        }}
+        onOpenShareRoom={(roomId) => setActiveShareRoomId(roomId)}
+      />
+
+      {/* Interactive Live Collaboration Share Room Viewer (/?room=room_xxx) */}
+      <ShareRoomModal
+        roomId={activeShareRoomId}
+        onClose={() => {
+          setActiveShareRoomId(null);
+          if (typeof window !== 'undefined' && window.location.search.includes('room=')) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('room');
+            window.history.replaceState({}, '', url.toString());
+          }
         }}
       />
     </div>
