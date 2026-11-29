@@ -4,6 +4,27 @@ import { getApiBaseUrl } from './api.ts';
 
 let installed = false;
 
+export async function getActiveAuthToken(): Promise<string | null> {
+  if (auth) {
+    try {
+      const authAny = auth as any;
+      if (typeof authAny.authStateReady === 'function') {
+        await Promise.race([
+          authAny.authStateReady(),
+          new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      }
+      if (auth.currentUser) {
+        const token = await auth.currentUser.getIdToken();
+        if (token) return token;
+      }
+    } catch {
+      // fall through to demo token check
+    }
+  }
+  return getDemoAccessToken() || null;
+}
+
 /**
  * Installs a global fetch wrapper for `/api/*` requests that:
  * 1. Rewrites relative `/api/*` paths to `VITE_API_BASE_URL` when deployed separately.

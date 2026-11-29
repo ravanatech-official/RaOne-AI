@@ -1,5 +1,8 @@
 import crypto from 'crypto';
-import { encryptSecret, decryptSecret } from './server_security.ts';
+import {
+  encryptTenantScopedSecret,
+  decryptTenantScopedSecret,
+} from './server_security.ts';
 import {
   getStructuredPersistenceProvider,
   getMediaStorageProvider,
@@ -35,6 +38,86 @@ export async function mutateTenantCollection<T>(
   );
 }
 
+// =========================================================================
+// Logic 72: Batch-Coalesced Debounced Cloud Writes (Reduces Blaze Write Ops)
+// =========================================================================
+interface CoalescedWriteEntry<T = any> {
+  tenantId: string;
+  collectionName: string;
+  fallback: T;
+  mutators: Array<(current: T) => T | Promise<T>>;
+  timer: ReturnType<typeof setTimeout>;
+  waiters: Array<{ resolve: (v: T) => void; reject: (err: unknown) => void }>;
+}
+
+const coalescedWriteQueue = new Map<string, CoalescedWriteEntry<any>>();
+
+async function executeCoalescedFlush(queueKey: string): Promise<void> {
+  const entry = coalescedWriteQueue.get(queueKey);
+  if (!entry) return;
+  coalescedWriteQueue.delete(queueKey);
+  clearTimeout(entry.timer);
+  try {
+    const result = await mutateTenantCollection(
+      entry.tenantId,
+      entry.collectionName,
+      entry.fallback,
+      async (current) => {
+        let acc = current;
+        for (const fn of entry.mutators) {
+          acc = await fn(acc);
+        }
+        return acc;
+      }
+    );
+    for (const w of entry.waiters) w.resolve(result);
+  } catch (err) {
+    for (const w of entry.waiters) w.reject(err);
+  }
+}
+
+export function queueCoalescedTenantWrite<T>(
+  tenantId: string,
+  collectionName: string,
+  fallback: T,
+  mutator: (current: T) => T | Promise<T>,
+  debounceMs = 600
+): Promise<T> {
+  const key = `${tenantId}::${collectionName}`;
+  return new Promise<T>((resolve, reject) => {
+    const existing = coalescedWriteQueue.get(key);
+    if (existing) {
+      clearTimeout(existing.timer);
+      existing.mutators.push(mutator);
+      existing.waiters.push({ resolve, reject });
+      existing.timer = setTimeout(() => {
+        executeCoalescedFlush(key).catch(() => {});
+      }, debounceMs);
+      existing.timer.unref?.();
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      executeCoalescedFlush(key).catch(() => {});
+    }, debounceMs);
+    timer.unref?.();
+
+    coalescedWriteQueue.set(key, {
+      tenantId,
+      collectionName,
+      fallback,
+      mutators: [mutator],
+      timer,
+      waiters: [{ resolve, reject }],
+    });
+  });
+}
+
+export async function flushAllCoalescedTenantWrites(): Promise<void> {
+  const keys = Array.from(coalescedWriteQueue.keys());
+  await Promise.all(keys.map((k) => executeCoalescedFlush(k)));
+}
+
 export async function listTenantCollectionPaginated<T = any>(
   tenantId: string,
   collectionName: string,
@@ -64,7 +147,7 @@ export async function mutateSharedCollection<T>(
 }
 
 // =========================================================================
-// Encrypted Per-Tenant BYOK Provider Keys (A04 & A07)
+// Encrypted Per-Tenant BYOK Provider Keys (HKDF v2 + v1 Backward-Compat)
 // =========================================================================
 export type ByokKeyMap = {
   geminiApiKey?: string;
@@ -88,22 +171,22 @@ export type ByokKeyMap = {
 export async function getTenantByokKeys(tenantId: string): Promise<ByokKeyMap> {
   const stored = await readTenantCollection<Record<string, string>>(tenantId, 'byok_keys', {});
   return {
-    geminiApiKey: stored.geminiApiKey ? decryptSecret(stored.geminiApiKey) : undefined,
-    groqApiKey: stored.groqApiKey ? decryptSecret(stored.groqApiKey) : undefined,
-    openAiApiKey: stored.openAiApiKey ? decryptSecret(stored.openAiApiKey) : undefined,
-    anthropicApiKey: stored.anthropicApiKey ? decryptSecret(stored.anthropicApiKey) : undefined,
-    deepSeekApiKey: stored.deepSeekApiKey ? decryptSecret(stored.deepSeekApiKey) : undefined,
-    xaiApiKey: stored.xaiApiKey ? decryptSecret(stored.xaiApiKey) : undefined,
-    cometApiKey: stored.cometApiKey ? decryptSecret(stored.cometApiKey) : undefined,
+    geminiApiKey: stored.geminiApiKey ? decryptTenantScopedSecret(tenantId, stored.geminiApiKey) : undefined,
+    groqApiKey: stored.groqApiKey ? decryptTenantScopedSecret(tenantId, stored.groqApiKey) : undefined,
+    openAiApiKey: stored.openAiApiKey ? decryptTenantScopedSecret(tenantId, stored.openAiApiKey) : undefined,
+    anthropicApiKey: stored.anthropicApiKey ? decryptTenantScopedSecret(tenantId, stored.anthropicApiKey) : undefined,
+    deepSeekApiKey: stored.deepSeekApiKey ? decryptTenantScopedSecret(tenantId, stored.deepSeekApiKey) : undefined,
+    xaiApiKey: stored.xaiApiKey ? decryptTenantScopedSecret(tenantId, stored.xaiApiKey) : undefined,
+    cometApiKey: stored.cometApiKey ? decryptTenantScopedSecret(tenantId, stored.cometApiKey) : undefined,
     cometApiBaseUrl: stored.cometApiBaseUrl || undefined,
-    openRouterApiKey: stored.openRouterApiKey ? decryptSecret(stored.openRouterApiKey) : undefined,
-    falApiKey: stored.falApiKey ? decryptSecret(stored.falApiKey) : undefined,
-    hfApiToken: stored.hfApiToken ? decryptSecret(stored.hfApiToken) : undefined,
+    openRouterApiKey: stored.openRouterApiKey ? decryptTenantScopedSecret(tenantId, stored.openRouterApiKey) : undefined,
+    falApiKey: stored.falApiKey ? decryptTenantScopedSecret(tenantId, stored.falApiKey) : undefined,
+    hfApiToken: stored.hfApiToken ? decryptTenantScopedSecret(tenantId, stored.hfApiToken) : undefined,
     cloudflareAccountId: stored.cloudflareAccountId || undefined,
-    cloudflareApiToken: stored.cloudflareApiToken ? decryptSecret(stored.cloudflareApiToken) : undefined,
+    cloudflareApiToken: stored.cloudflareApiToken ? decryptTenantScopedSecret(tenantId, stored.cloudflareApiToken) : undefined,
     localLlmBaseUrl: stored.localLlmBaseUrl || undefined,
     localLlmModel: stored.localLlmModel || undefined,
-    localLlmApiKey: stored.localLlmApiKey ? decryptSecret(stored.localLlmApiKey) : undefined,
+    localLlmApiKey: stored.localLlmApiKey ? decryptTenantScopedSecret(tenantId, stored.localLlmApiKey) : undefined,
   };
 }
 
@@ -129,7 +212,7 @@ export async function saveTenantByokKeys(tenantId: string, updates: ByokKeyMap):
       const val = updates[field];
       if (val !== undefined) {
         if (val.trim()) {
-          next[field] = encryptSecret(val.trim());
+          next[field] = encryptTenantScopedSecret(tenantId, val.trim());
         } else {
           delete next[field];
         }

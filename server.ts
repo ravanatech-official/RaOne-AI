@@ -75,6 +75,7 @@ import {
   recordWebhookEventIdempotent,
   exportAllTenantData,
   purgeAllTenantData,
+  flushAllCoalescedTenantWrites,
   PLAN_ALLOWANCES,
   type PlanState,
 } from './server_tenant_store.ts';
@@ -251,6 +252,19 @@ import {
   callLocalLlmChat,
   streamLocalLlmToSSE,
 } from './server_local_llm.ts';
+import {
+  abortJarvisMission,
+  resolveJarvisApproval,
+  listJarvisMemory,
+  addJarvisMemoryFact,
+  deleteJarvisMemoryFact,
+  listJarvisMissions,
+  deleteJarvisMissionRecord,
+  getActiveMissionCountForTenant,
+  runAutonomousMission,
+} from './server_jarvis_agent.ts';
+import { attachJarvisLiveWebSocketServer } from './server_jarvis_live.ts';
+import { createSuperRouter } from './server_super_routes.ts';
 
 dotenv.config();
 
@@ -288,7 +302,7 @@ app.use((req, res, next) => {
     res.setHeader('X-Frame-Options', 'DENY');
   }
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), geolocation=(self), microphone=(self), payment=(), usb=()');
+  res.setHeader('Permissions-Policy', 'camera=(self), display-capture=(self), geolocation=(self), microphone=(self), payment=(), usb=()');
   res.setHeader('X-XSS-Protection', '0');
   res.setHeader(
     'Content-Security-Policy',
@@ -9946,6 +9960,288 @@ app.all('/api/documents/export/:format', async (req, res) => {
   }
 });
 
+// =========================================================================
+// J.A.R.V.I.S. Live Engine Status, Autonomous Agent Runner & Memory APIs
+// =========================================================================
+app.get('/api/jarvis/status', async (req, res) => {
+  try {
+    const tenantId = getReqTenant(req);
+    const byok = await getTenantByokKeys(tenantId).catch(() => ({} as any));
+    const memories = await listJarvisMemory(tenantId).catch(() => []);
+    const missions = await listJarvisMissions(tenantId).catch(() => []);
+    const effectiveGeminiKey = byok?.geminiApiKey || apiKey;
+    const effectiveGroqKey = byok?.groqApiKey || GROQ_API_KEY;
+    const localCfg = getActiveLocalEndpointConfig(byok || {});
+    return res.json({
+      liveVoiceReady: Boolean(effectiveGeminiKey),
+      agentBrainReady: Boolean(effectiveGeminiKey || effectiveGroqKey || OPENROUTER_API_KEY || localCfg.baseUrl),
+      primaryBrain: effectiveGeminiKey
+        ? 'gemini-4-hydrogen'
+        : effectiveGroqKey
+        ? 'groq-llama3-70b'
+        : localCfg.baseUrl
+        ? 'local-llm'
+        : 'none',
+      liveModel: 'gemini-3.8-live',
+      blazeZeroCostMode: true,
+      memoryCount: memories.length,
+      missionCount: missions.length,
+      activeMissions: getActiveMissionCountForTenant(tenantId),
+    });
+  } catch (err: any) {
+    return sendApiError(req, res, 500, 'JARVIS_STATUS_FAILED', err?.message || 'Failed to read J.A.R.V.I.S. status.');
+  }
+});
+
+app.get('/api/jarvis/missions', async (req, res) => {
+  try {
+    const tenantId = getReqTenant(req);
+    const missions = await listJarvisMissions(tenantId);
+    return res.json({ missions });
+  } catch (err: any) {
+    return sendApiError(req, res, 500, 'JARVIS_MISSIONS_READ_FAILED', err?.message || 'Failed to load missions.');
+  }
+});
+
+app.delete('/api/jarvis/missions/:id', async (req, res) => {
+  try {
+    const tenantId = getReqTenant(req);
+    const deleted = await deleteJarvisMissionRecord(tenantId, String(req.params.id || ''));
+    return res.json({ success: deleted });
+  } catch (err: any) {
+    return sendApiError(req, res, 500, 'JARVIS_MISSION_DELETE_FAILED', err?.message || 'Failed to delete mission.');
+  }
+});
+
+app.get('/api/jarvis/memory', async (req, res) => {
+  try {
+    const tenantId = getReqTenant(req);
+    const projectScope = typeof req.query?.projectScope === 'string' && req.query.projectScope.trim()
+      ? req.query.projectScope.trim()
+      : undefined;
+    const items = await listJarvisMemory(tenantId, projectScope);
+    return res.json({ items });
+  } catch (err: any) {
+    return sendApiError(req, res, 500, 'JARVIS_MEMORY_READ_FAILED', err?.message || 'Failed to load memory.');
+  }
+});
+
+app.post('/api/jarvis/memory', async (req, res) => {
+  try {
+    const tenantId = getReqTenant(req);
+    const fact = String(req.body?.fact || '').trim();
+    const rawCat = String(req.body?.category || 'preference');
+    const projectScope = typeof req.body?.projectScope === 'string' && req.body.projectScope.trim()
+      ? req.body.projectScope.trim().slice(0, 80)
+      : undefined;
+    const category = (['preference', 'project', 'workflow', 'identity'].includes(rawCat)
+      ? rawCat
+      : 'preference') as any;
+    const item = await addJarvisMemoryFact(tenantId, fact, category, projectScope);
+    return res.json({ item });
+  } catch (err: any) {
+    return sendApiError(req, res, 400, 'JARVIS_MEMORY_SAVE_FAILED', err?.message || 'Invalid memory fact.');
+  }
+});
+
+app.delete('/api/jarvis/memory/:id', async (req, res) => {
+  try {
+    const tenantId = getReqTenant(req);
+    const removed = await deleteJarvisMemoryFact(tenantId, String(req.params.id || ''));
+    return res.json({ success: removed });
+  } catch (err: any) {
+    return sendApiError(req, res, 500, 'JARVIS_MEMORY_DELETE_FAILED', err?.message || 'Failed to delete memory.');
+  }
+});
+
+app.post('/api/jarvis/agent/abort', async (req, res) => {
+  try {
+    const tenantId = getReqTenant(req);
+    const missionId = String(req.body?.missionId || '').trim();
+    if (!missionId) {
+      return sendApiError(req, res, 400, 'MISSING_MISSION_ID', 'missionId is required.');
+    }
+    const aborted = abortJarvisMission(tenantId, missionId);
+    return res.json({ success: aborted });
+  } catch (err: any) {
+    return sendApiError(req, res, 500, 'JARVIS_ABORT_FAILED', err?.message || 'Failed to abort mission.');
+  }
+});
+
+app.post('/api/jarvis/agent/approve', async (req, res) => {
+  try {
+    const tenantId = getReqTenant(req);
+    const missionId = String(req.body?.missionId || '').trim();
+    const approvalId = String(req.body?.approvalId || '').trim();
+    const rawDecision = String(req.body?.decision || '');
+    const decision =
+      rawDecision === 'allow' || rawDecision === 'allow_always'
+        ? rawDecision
+        : 'deny';
+    if (!missionId || !approvalId) {
+      return sendApiError(req, res, 400, 'MISSING_APPROVAL_PARAMS', 'missionId and approvalId are required.');
+    }
+    const resolved = resolveJarvisApproval(tenantId, missionId, approvalId, decision);
+    return res.json({ success: resolved, decision });
+  } catch (err: any) {
+    return sendApiError(req, res, 500, 'JARVIS_APPROVAL_FAILED', err?.message || 'Failed to resolve approval.');
+  }
+});
+
+app.post('/api/jarvis/agent/run', apiHeavyAiLimiter, async (req, res) => {
+  const tenantId = getReqTenant(req);
+  const goal = String(req.body?.goal || '').trim();
+  if (!goal) {
+    return sendApiError(req, res, 400, 'EMPTY_GOAL', 'Mission goal cannot be empty.');
+  }
+  if (getActiveMissionCountForTenant(tenantId) >= 2) {
+    return sendApiError(
+      req,
+      res,
+      429,
+      'CONCURRENT_MISSION_LIMIT',
+      'Maximum 2 concurrent Autonomous Agent missions allowed per workspace.'
+    );
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  let streamClosed = false;
+  let activeMissionId = '';
+  req.on('close', () => {
+    streamClosed = true;
+    if (activeMissionId && !res.writableEnded) {
+      abortJarvisMission(tenantId, activeMissionId);
+    }
+  });
+
+  const sendSse = (payload: any) => {
+    if (streamClosed || res.writableEnded) return;
+    if (payload?.type === 'mission_started' && payload?.mission?.id) {
+      activeMissionId = payload.mission.id;
+    }
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  try {
+    const [{ client: geminiClient, byok }, effectivePlan] = await Promise.all([
+      getTenantGeminiClient(req),
+      getEffectiveTenantPlan(req, tenantId),
+    ]);
+
+    await runAutonomousMission({
+      tenantId,
+      goal,
+      maxSteps: Number(req.body?.maxSteps) || 8,
+      projectScope: typeof req.body?.projectScope === 'string' ? req.body.projectScope : undefined,
+      plan: effectivePlan.plan,
+      geminiClient,
+      byok,
+      serverKeys: {
+        groqApiKey: GROQ_API_KEY,
+        openAiApiKey: OPENAI_API_KEY,
+        anthropicApiKey: ANTHROPIC_API_KEY,
+        deepSeekApiKey: DEEPSEEK_API_KEY,
+        cometApiKey: COMET_API_KEY,
+        cometApiBaseUrl: COMET_API_BASE_URL,
+        openRouterApiKey: OPENROUTER_API_KEY,
+      },
+      emit: sendSse,
+    });
+  } catch (err: any) {
+    sendSse({
+      type: 'mission_failed',
+      error: err?.message || 'Autonomous mission failed unexpectedly.',
+    });
+  } finally {
+    if (!res.writableEnded) {
+      res.write('data: [DONE]\n\n');
+      res.end();
+    }
+  }
+});
+
+// Logic 17: Checkpoint-Based Mission Recovery (Resume Interrupted Missions)
+app.post('/api/jarvis/agent/resume', apiHeavyAiLimiter, async (req, res) => {
+  const tenantId = getReqTenant(req);
+  const missionId = String(req.body?.missionId || '').trim();
+  if (!missionId) {
+    return sendApiError(req, res, 400, 'MISSING_MISSION_ID', 'missionId is required.');
+  }
+  const missions = await listJarvisMissions(tenantId).catch(() => []);
+  const target = missions.find((m) => m.id === missionId);
+  if (!target) {
+    return sendApiError(req, res, 404, 'MISSION_NOT_FOUND', 'Prior mission checkpoint not found.');
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  let streamClosed = false;
+  req.on('close', () => {
+    streamClosed = true;
+    abortJarvisMission(tenantId, missionId);
+  });
+
+  const sendSse = (payload: any) => {
+    if (streamClosed || res.writableEnded) return;
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  try {
+    const [{ client: geminiClient, byok }, effectivePlan] = await Promise.all([
+      getTenantGeminiClient(req),
+      getEffectiveTenantPlan(req, tenantId),
+    ]);
+    await runAutonomousMission({
+      tenantId,
+      goal: target.goal,
+      maxSteps: Math.max(target.maxSteps || 8, (target.stepsCompleted || 0) + 4),
+      resumeFromMissionId: missionId,
+      plan: effectivePlan.plan,
+      geminiClient,
+      byok,
+      serverKeys: {
+        groqApiKey: GROQ_API_KEY,
+        openAiApiKey: OPENAI_API_KEY,
+        anthropicApiKey: ANTHROPIC_API_KEY,
+        deepSeekApiKey: DEEPSEEK_API_KEY,
+        cometApiKey: COMET_API_KEY,
+        cometApiBaseUrl: COMET_API_BASE_URL,
+        openRouterApiKey: OPENROUTER_API_KEY,
+      },
+      emit: sendSse,
+    });
+  } catch (err: any) {
+    sendSse({
+      type: 'mission_failed',
+      error: err?.message || 'Failed to resume mission.',
+    });
+  } finally {
+    if (!res.writableEnded) {
+      res.write('data: [DONE]\n\n');
+      res.end();
+    }
+  }
+});
+
+// Mount Super-Grade Logics Router (100 Logics Hub)
+app.use(
+  '/api/super',
+  createSuperRouter({
+    geminiApiKey: apiKey,
+    groqApiKey: GROQ_API_KEY,
+    getReqTenant,
+  })
+);
+
 
 
 
@@ -10057,8 +10353,15 @@ async function startServer() {
     console.log(`RaOne AI server listening on http://0.0.0.0:${port} (storage=${cloudCfg.mode})`);
   });
 
-  const gracefulShutdown = (signal: string) => {
+  attachJarvisLiveWebSocketServer(server, apiKey);
+
+  const gracefulShutdown = async (signal: string) => {
     logCloudEvent('info', 'graceful_shutdown_start', { signal });
+    try {
+      await flushAllCoalescedTenantWrites();
+    } catch {
+      // ignore flush error on shutdown
+    }
     server.close((closeErr) => {
       if (closeErr) {
         logCloudEvent('error', 'graceful_shutdown_error', { message: closeErr.message });

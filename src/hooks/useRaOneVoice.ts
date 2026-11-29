@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { tuneBilingualTtsText } from '../utils/superClient.ts';
 
 // Declaration for SpeechRecognition
 declare global {
@@ -11,9 +12,14 @@ declare global {
 interface UseRaOneVoiceProps {
   onCommandRecognized?: (command: string) => void;
   onWakeWordTriggered?: () => void;
+  onJarvisWakeTriggered?: () => void;
 }
 
-export function useRaOneVoice({ onCommandRecognized, onWakeWordTriggered }: UseRaOneVoiceProps = {}) {
+export function useRaOneVoice({
+  onCommandRecognized,
+  onWakeWordTriggered,
+  onJarvisWakeTriggered,
+}: UseRaOneVoiceProps = {}) {
   const [isSupported, setIsSupported] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isContinuousWakeListening, setIsContinuousWakeListening] = useState(false);
@@ -31,6 +37,7 @@ export function useRaOneVoice({ onCommandRecognized, onWakeWordTriggered }: UseR
   const manualStopRef = useRef(false);
   const onCommandRecognizedRef = useRef(onCommandRecognized);
   const onWakeWordTriggeredRef = useRef(onWakeWordTriggered);
+  const onJarvisWakeTriggeredRef = useRef(onJarvisWakeTriggered);
 
   useEffect(() => {
     onCommandRecognizedRef.current = onCommandRecognized;
@@ -40,8 +47,13 @@ export function useRaOneVoice({ onCommandRecognized, onWakeWordTriggered }: UseR
     onWakeWordTriggeredRef.current = onWakeWordTriggered;
   }, [onWakeWordTriggered]);
 
-  const WAKE_WORD_REGEX = /\b(hey\s*raone|hey\s*ra[\s-]*one|hey\s*ravan[a]?|hey\s*rawan[a]?)\b/i;
-  const WAKE_WORD_STRIP_REGEX = /^[\s,.:;-]*(hey\s*raone|hey\s*ra[\s-]*one|hey\s*ravan[a]?|hey\s*rawan[a]?)[\s,.:;-]*/i;
+  useEffect(() => {
+    onJarvisWakeTriggeredRef.current = onJarvisWakeTriggered;
+  }, [onJarvisWakeTriggered]);
+
+  const JARVIS_WAKE_REGEX = /\b(hey\s*jarvis|open\s*jarvis)\b/i;
+  const WAKE_WORD_REGEX = /\b(hey\s*raone|hey\s*ra[\s-]*one|hey\s*ravan[a]?|hey\s*rawan[a]?|hey\s*jarvis)\b/i;
+  const WAKE_WORD_STRIP_REGEX = /^[\s,.:;-]*(hey\s*raone|hey\s*ra[\s-]*one|hey\s*ravan[a]?|hey\s*rawan[a]?|hey\s*jarvis)[\s,.:;-]*/i;
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -213,6 +225,15 @@ export function useRaOneVoice({ onCommandRecognized, onWakeWordTriggered }: UseR
             const rawText = String(result[0]?.transcript || '').trim();
             if (!rawText) continue;
 
+            if (JARVIS_WAKE_REGEX.test(rawText)) {
+              if (onJarvisWakeTriggeredRef.current) {
+                onJarvisWakeTriggeredRef.current();
+              } else {
+                onWakeWordTriggeredRef.current?.();
+              }
+              return;
+            }
+
             if (WAKE_WORD_REGEX.test(rawText) || /\braone\b/i.test(rawText)) {
               onWakeWordTriggeredRef.current?.();
               setTranscript(rawText);
@@ -220,7 +241,7 @@ export function useRaOneVoice({ onCommandRecognized, onWakeWordTriggered }: UseR
 
               if (result.isFinal) {
                 const command = rawText
-                  .replace(/\b(hey\s*raone|hey\s*ra[\s-]*one|hey\s*ravan[a]?|hey\s*rawan[a]?|raone)\b/gi, '')
+                  .replace(/\b(hey\s*raone|hey\s*ra[\s-]*one|hey\s*ravan[a]?|hey\s*rawan[a]?|hey\s*jarvis|raone)\b/gi, '')
                   .trim();
                 if (command && onCommandRecognizedRef.current) {
                   transcriptRef.current = '';
@@ -275,12 +296,8 @@ export function useRaOneVoice({ onCommandRecognized, onWakeWordTriggered }: UseR
     // Stop ongoing speech
     synthRef.current.cancel();
 
-    // Clean markdown code blocks from speech
-    const cleanText = text
-      .replace(/```[\s\S]*?```/g, 'Code block generated.')
-      .replace(/[#*`_~]/g, '')
-      .replace(/\(http[s]?:\/\/[^\)]+\)/g, '')
-      .trim();
+    // Clean markdown code blocks & tune bilingual Sinhala-English TTS pronunciation
+    const cleanText = tuneBilingualTtsText(text);
 
     if (!cleanText) return;
 

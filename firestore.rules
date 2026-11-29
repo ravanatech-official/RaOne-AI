@@ -122,6 +122,50 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidJarvisMission(data, missionId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'goal', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'goal', 'status', 'createdAt', 'updatedAt'])
+        && data.id is string
+        && data.id == missionId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && data.ownerId == userId
+        && isValidNonEmptyText(data.goal, 1000)
+        && data.status in ['running', 'awaiting_approval', 'completed', 'aborted', 'failed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJarvisMemory(data, memoryId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'fact', 'category', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'fact', 'category', 'projectScope', 'createdAt', 'updatedAt'])
+        && data.id is string
+        && data.id == memoryId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && data.ownerId == userId
+        && isValidNonEmptyText(data.fact, 600)
+        && data.category in ['preference', 'project', 'workflow', 'identity']
+        && (!('projectScope' in data) || isValidNonEmptyText(data.projectScope, 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkflowRule(data, ruleId, userId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'triggerEvent', 'actionType', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'triggerEvent', 'actionType', 'createdAt', 'updatedAt'])
+        && data.id is string
+        && data.id == ruleId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && data.ownerId == userId
+        && isValidNonEmptyText(data.name, 80)
+        && data.triggerEvent in ['mission_completed', 'doc_created', 'app_built', 'vision_rendered']
+        && data.actionType in ['save_memory', 'webhook_notify', 'export_pdf_summary']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Per-user profile & owned subcollections (PII isolated to owner)
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -240,6 +284,69 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(docId) && isVerifiedOwner(userId);
+      }
+
+      match /jarvisMissions/{missionId} {
+        allow get: if isValidId(userId) && isValidId(missionId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(missionId)
+          && isVerifiedOwner(userId)
+          && isValidJarvisMission(incoming(), missionId, userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(missionId)
+          && isVerifiedOwner(userId)
+          && isValidJarvisMission(incoming(), missionId, userId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(missionId) && isVerifiedOwner(userId);
+      }
+
+      match /jarvisMemory/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(memoryId)
+          && isVerifiedOwner(userId)
+          && isValidJarvisMemory(incoming(), memoryId, userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(memoryId)
+          && isVerifiedOwner(userId)
+          && isValidJarvisMemory(incoming(), memoryId, userId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['fact', 'category', 'projectScope', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(memoryId) && isVerifiedOwner(userId);
+      }
+
+      match /workflowRules/{ruleId} {
+        allow get: if isValidId(userId) && isValidId(ruleId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(ruleId)
+          && isVerifiedOwner(userId)
+          && isValidWorkflowRule(incoming(), ruleId, userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(ruleId)
+          && isVerifiedOwner(userId)
+          && isValidWorkflowRule(incoming(), ruleId, userId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'triggerEvent', 'actionType', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(ruleId) && isVerifiedOwner(userId);
       }
     }
 

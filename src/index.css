@@ -216,3 +216,26 @@
   max-width: 100%;
   padding: 0.4rem 0;
 }
+
+/* Logic 96: Accessibility High-Contrast Mode */
+html[data-high-contrast="true"] body {
+  background-color: #000000 !important;
+  color: #ffffff !important;
+}
+html[data-high-contrast="true"] .border-slate-800,
+html[data-high-contrast="true"] .border-\[\#1a1a1a\],
+html[data-high-contrast="true"] .border-\[\#2F2F2F\] {
+  border-color: rgba(255, 255, 255, 0.38) !important;
+}
+html[data-high-contrast="true"] .text-slate-400,
+html[data-high-contrast="true"] .text-\[\#8e8e8e\],
+html[data-high-contrast="true"] .text-\[\#8E8E8E\] {
+  color: #e2e8f0 !important;
+}
+html[data-high-contrast="true"] button:focus-visible,
+html[data-high-contrast="true"] input:focus-visible,
+html[data-high-contrast="true"] textarea:focus-visible,
+html[data-high-contrast="true"] select:focus-visible {
+  outline: 2px solid #38bdf8 !important;
+  outline-offset: 2px;
+}

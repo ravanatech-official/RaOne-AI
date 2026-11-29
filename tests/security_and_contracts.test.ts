@@ -1604,4 +1604,84 @@ test('Demo Passcode scrypt/timingSafeEqual verification, HMAC token lifecycle, r
   assert.equal(isAdminEmail('random.attacker@evil.com'), false);
 });
 
+test('J.A.R.V.I.S. memory CRUD, deduplication, 30-fact cap, mission kill-switch & route contracts', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const {
+    addJarvisMemoryFact,
+    listJarvisMemory,
+    deleteJarvisMemoryFact,
+    runAutonomousMission,
+    abortJarvisMission,
+    listJarvisMissions,
+    deleteJarvisMissionRecord,
+    resolveJarvisApproval,
+  } = await import('../server_jarvis_agent.ts');
+
+  const tenantId = `test_jarvis_${crypto.randomUUID().slice(0, 8)}`;
+  try {
+    // 1. Memory CRUD + deduplication + 30-fact cap
+    const first = await addJarvisMemoryFact(tenantId, 'Prefer Sri Lankan LKR pricing', 'preference');
+    assert.ok(first.id.startsWith('mem_'));
+    const dup = await addJarvisMemoryFact(tenantId, '  prefer   sri lankan lkr pricing  ', 'preference');
+    assert.equal(dup.id, first.id, 'Duplicate fact should update in place rather than bloat storage');
+
+    for (let i = 0; i < 34; i++) {
+      await addJarvisMemoryFact(tenantId, `Unique workflow fact #${i}`, 'workflow');
+    }
+    const memories = await listJarvisMemory(tenantId);
+    assert.equal(memories.length, 30, 'Blaze zero-cost cap must keep max 30 facts per tenant');
+
+    const removed = await deleteJarvisMemoryFact(tenantId, memories[0].id);
+    assert.equal(removed, true);
+    assert.equal((await listJarvisMemory(tenantId)).length, 29);
+
+    // 2. Mission kill-switch & mission history persistence
+    const events: any[] = [];
+    const mission = await runAutonomousMission({
+      tenantId,
+      goal: 'Build an app and write a summary',
+      maxSteps: 4,
+      plan: 'free',
+      geminiClient: null,
+      byok: {},
+      serverKeys: {
+        groqApiKey: '',
+        openAiApiKey: '',
+        anthropicApiKey: '',
+        deepSeekApiKey: '',
+        cometApiKey: '',
+        cometApiBaseUrl: '',
+      },
+      emit: (e) => events.push(e),
+    });
+    assert.ok(['aborted', 'failed', 'completed'].includes(mission.status));
+    assert.equal(abortJarvisMission(tenantId, 'non_existent_mission'), false);
+    assert.equal(resolveJarvisApproval(tenantId, mission.id, 'non_existent_approval', 'allow'), false);
+
+    const missions = await listJarvisMissions(tenantId);
+    assert.ok(missions.some((m) => m.id === mission.id));
+    const delMission = await deleteJarvisMissionRecord(tenantId, mission.id);
+    assert.equal(delMission, true);
+    assert.equal((await listJarvisMissions(tenantId)).length, 0);
+
+    // 3. Server & WebSocket contract assertions
+    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf-8');
+    assert.ok(serverSrc.includes('/api/jarvis/status'));
+    assert.ok(serverSrc.includes('/api/jarvis/agent/run'));
+    assert.ok(serverSrc.includes('/api/jarvis/agent/abort'));
+    assert.ok(serverSrc.includes('/api/jarvis/agent/approve'));
+    assert.ok(serverSrc.includes('/api/jarvis/memory'));
+    assert.ok(serverSrc.includes('attachJarvisLiveWebSocketServer'));
+
+    const liveSrc = fs.readFileSync(path.join(process.cwd(), 'server_jarvis_live.ts'), 'utf-8');
+    assert.ok(liveSrc.includes('/api/jarvis/live'));
+    assert.ok(liveSrc.includes('Modality.AUDIO'));
+    assert.ok(liveSrc.includes('sendRealtimeInput'));
+  } finally {
+    await purgeAllTenantData(tenantId);
+  }
+});
+
+
 

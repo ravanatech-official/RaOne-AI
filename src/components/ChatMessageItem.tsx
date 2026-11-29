@@ -23,6 +23,7 @@ import {
   Share2,
 } from 'lucide-react';
 import { ChatMessage } from '../types/index.ts';
+import { generateContextualQuickReplies } from '../utils/superClient.ts';
 
 let purifyHookRegistered = false;
 function ensurePurifyHook() {
@@ -122,6 +123,7 @@ interface ChatMessageItemProps {
   message: ChatMessage;
   onSpeak: (text: string) => void;
   onRegenerate?: () => void;
+  onQuickReply?: (text: string) => void;
   isSpeaking: boolean;
 }
 
@@ -129,11 +131,14 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
   message,
   onSpeak,
   onRegenerate,
+  onQuickReply,
   isSpeaking,
 }) => {
   const [copied, setCopied] = useState(false);
   const [isThinkingOpen, setIsThinkingOpen] = useState(false);
   const [liked, setLiked] = useState<boolean | null>(null);
+  const [roomSharedUrl, setRoomSharedUrl] = useState<string | null>(null);
+  const [sharingRoom, setSharingRoom] = useState(false);
 
   const isUser = message.role === 'user';
   const renderedHtml = useMemo(
@@ -361,9 +366,35 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
         )}
 
         <button
-          onClick={handleCopy}
+          onClick={async () => {
+            if (sharingRoom) return;
+            setSharingRoom(true);
+            try {
+              const res = await fetch('/api/super/share-room', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  title: 'RaOne AI Shared Response',
+                  content: message.content.slice(0, 6000),
+                }),
+              });
+              if (res.ok) {
+                const data = await res.json();
+                const link = `${window.location.origin}/api/super/share-room/${data.room?.roomId}`;
+                await navigator.clipboard?.writeText(link).catch(() => {});
+                setRoomSharedUrl(link);
+                setTimeout(() => setRoomSharedUrl(null), 4500);
+                return;
+              }
+            } catch {
+              // fallback to plain copy
+            } finally {
+              setSharingRoom(false);
+            }
+            handleCopy();
+          }}
           className="p-1.5 rounded-lg hover:bg-[#2F2F2F] hover:text-white transition-colors"
-          title="Share response"
+          title="Create Live Share Room & Copy Link"
         >
           <Share2 className="w-3.5 h-3.5" />
         </button>
@@ -375,6 +406,28 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
           <MoreHorizontal className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {roomSharedUrl && (
+        <div className="mt-2 px-3 py-1.5 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-[11px] text-emerald-200 inline-flex items-center gap-2">
+          <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+          <span className="truncate max-w-xs">Share Room Link Copied: {roomSharedUrl}</span>
+        </div>
+      )}
+
+      {onQuickReply && !isUser && generateContextualQuickReplies(message.content).length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          {generateContextualQuickReplies(message.content).map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              onClick={() => onQuickReply(chip)}
+              className="px-2.5 py-1 rounded-lg bg-[#181818] hover:bg-[#262626] border border-[#2D2D2D] text-[11px] text-[#B4B4B4] hover:text-white transition-colors"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

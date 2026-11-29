@@ -148,7 +148,8 @@ function isPublicShareGetRoute(method: string, fullPath: string): boolean {
   return (
     /^\/api\/motion\/share\/[a-zA-Z0-9_-]+(?:\/stream)?$/.test(fullPath) ||
     /^\/api\/audio\/share\/[a-zA-Z0-9_-]+(?:\/stream)?$/.test(fullPath) ||
-    /^\/api\/documents\/share\/[a-zA-Z0-9_-]+(?:\/audio)?$/.test(fullPath)
+    /^\/api\/documents\/share\/[a-zA-Z0-9_-]+(?:\/audio)?$/.test(fullPath) ||
+    /^\/api\/super\/share-room\/[a-zA-Z0-9_-]+$/.test(fullPath)
   );
 }
 
@@ -689,6 +690,48 @@ export function decryptSecret(ciphertext: string): string {
     decipher.final(),
   ]);
   return decrypted.toString('utf8');
+}
+
+export function deriveTenantSubkey(tenantId: string, purpose = 'byok-vault'): Buffer {
+  const safeTenant = String(tenantId || 'guest_workspace').slice(0, 128);
+  const ikm = Buffer.from(getConfiguredEncryptionSecret(), 'utf8');
+  const salt = Buffer.from(`raone-hkdf-salt-v2:${purpose}`, 'utf8');
+  const info = Buffer.from(`tenant:${safeTenant}`, 'utf8');
+  return Buffer.from(crypto.hkdfSync('sha256', ikm, salt, info, 32));
+}
+
+export function encryptTenantScopedSecret(tenantId: string, plaintext: string): string {
+  if (!plaintext) return '';
+  const key = deriveTenantSubkey(tenantId);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(String(tenantId || 'guest_workspace'), 'utf8'));
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v2:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptTenantScopedSecret(tenantId: string, ciphertext: string): string {
+  if (!ciphertext) return '';
+  if (ciphertext.startsWith('v1:')) return decryptSecret(ciphertext);
+  if (!ciphertext.startsWith('v2:')) return '';
+  const parts = ciphertext.split(':');
+  if (parts.length !== 4) return '';
+  const [, ivHex, tagHex, encHex] = parts;
+  if (!ivHex || !tagHex || !encHex) return '';
+  try {
+    const key = deriveTenantSubkey(tenantId);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+    decipher.setAAD(Buffer.from(String(tenantId || 'guest_workspace'), 'utf8'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(encHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return '';
+  }
 }
 
 // =========================================================================

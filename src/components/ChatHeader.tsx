@@ -1,5 +1,6 @@
 import React from 'react';
-import { PanelLeft, Sparkles, Shield, EyeOff, LogIn, UserPlus, User } from 'lucide-react';
+import { PanelLeft, Sparkles, LogIn, UserPlus, User, Cpu, Activity } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallBanner.tsx';
 
 interface ChatHeaderProps {
   isSidebarOpen: boolean;
@@ -21,6 +22,8 @@ interface ChatHeaderProps {
   onOpenUpgrade?: () => void;
   currentUser?: any;
   onOpenAuth?: (mode?: 'signin' | 'signup' | 'demo') => void;
+  onOpenJarvis?: (tab?: 'live' | 'agent' | 'memory') => void;
+  onOpenSuperCenter?: () => void;
 }
 
 export const ChatHeader: React.FC<ChatHeaderProps> = ({
@@ -36,6 +39,8 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   onOpenUpgrade,
   currentUser,
   onOpenAuth,
+  onOpenJarvis,
+  onOpenSuperCenter,
 }) => {
   return (
     <header className="h-14 px-2.5 sm:px-4 pt-safe bg-[#000000] flex items-center justify-between gap-2 text-[#ECECEC] shrink-0 select-none z-30 min-w-0">
@@ -64,8 +69,34 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
         )}
       </div>
 
-      {/* Right zone: Upgrade + Outputs toggle + Temporary Chat Toggle + Account */}
-      <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+      {/* Right zone: PWA Install + Super System + J.A.R.V.I.S. + Upgrade + Outputs + Account */}
+      <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        <PWAInstallButton />
+
+        {onOpenSuperCenter && (
+          <button
+            onClick={onOpenSuperCenter}
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-medium text-emerald-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            title="Open Super System Center & Diagnostics (Ctrl/Cmd+Shift+K)"
+            aria-label="Open Super System Center"
+          >
+            <Activity className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="hidden md:inline">System</span>
+          </button>
+        )}
+
+        {onOpenJarvis && (
+          <button
+            onClick={() => onOpenJarvis('live')}
+            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-[11px] sm:text-xs font-semibold text-sky-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            title="Open J.A.R.V.I.S. Live Voice, Vision & Autonomous Agent (Ctrl/Cmd+J)"
+            aria-label="Open J.A.R.V.I.S. and Autonomous Agent"
+          >
+            <Cpu className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>J.A.R.V.I.S.</span>
+          </button>
+        )}
+
         {hasOutputs && (
           <button
             onClick={onToggleOutputs}

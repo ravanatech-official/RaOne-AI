@@ -59,10 +59,14 @@ test('Firestore rules enforce Eight Pillars, Dirty Dozen protections, and zero b
     '/users/{userId}/settings/{settingId}',
     '/users/{userId}/studioApps/{appId}',
     '/users/{userId}/documents/{docId}',
+    '/users/{userId}/jarvisMissions/{missionId}',
+    '/users/{userId}/jarvisMemory/{memoryId}',
+    '/users/{userId}/workflowRules/{ruleId}',
     '/public_policies/{policyId}',
   ]) {
     assert.ok(blueprint.firestore[bpPath], `Missing blueprint schema entry for ${bpPath}`);
   }
+  assert.ok(rules.includes('isValidJarvisMission') && rules.includes('isValidJarvisMemory') && rules.includes('isValidWorkflowRule'));
   assert.ok(spec.includes('Dirty Dozen Attack Payloads'));
 });
 

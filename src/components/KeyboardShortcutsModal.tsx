@@ -34,6 +34,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
       shortcuts: [
         { keys: ['Enter'], description: 'Send message' },
         { keys: ['Shift', 'Enter'], description: 'Add new line in input' },
+        { keys: [modKey, 'J'], description: 'Open J.A.R.V.I.S. & Autonomous Agent' },
         { keys: [modKey, 'Shift', 'V'], description: 'Open voice assistant' },
         { keys: [modKey, 'Shift', 'S'], description: 'Open settings & models' },
         { keys: ['?'], description: 'Show keyboard shortcuts helper' },

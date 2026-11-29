@@ -218,6 +218,125 @@
         }
       },
       "required": ["id", "title"]
+    },
+    "JarvisMission": {
+      "title": "JarvisMission",
+      "description": "Autonomous Agent mission metadata and step summary owned by user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "goal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["running", "awaiting_approval", "completed", "aborted", "failed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "goal", "status", "createdAt", "updatedAt"]
+    },
+    "JarvisMemory": {
+      "title": "JarvisMemory",
+      "description": "Persistent user preference or fact remembered by J.A.R.V.I.S.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fact": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "category": {
+          "type": "string",
+          "enum": ["preference", "project", "workflow", "identity"]
+        },
+        "projectScope": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "fact", "category", "createdAt", "updatedAt"]
+    },
+    "WorkflowRule": {
+      "title": "WorkflowRule",
+      "description": "User automation workflow rule metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "triggerEvent": {
+          "type": "string",
+          "enum": ["mission_completed", "doc_created", "app_built", "vision_rendered"]
+        },
+        "actionType": {
+          "type": "string",
+          "enum": ["save_memory", "webhook_notify", "export_pdf_summary"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "name", "triggerEvent", "actionType", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -244,6 +363,18 @@
     "/users/{userId}/documents/{docId}": {
       "schema": { "$ref": "#/entities/UserDocument" },
       "description": "User Document Studio records owned by userId."
+    },
+    "/users/{userId}/jarvisMissions/{missionId}": {
+      "schema": { "$ref": "#/entities/JarvisMission" },
+      "description": "User Autonomous Agent missions owned by userId."
+    },
+    "/users/{userId}/jarvisMemory/{memoryId}": {
+      "schema": { "$ref": "#/entities/JarvisMemory" },
+      "description": "User long-term J.A.R.V.I.S. memory facts owned by userId."
+    },
+    "/users/{userId}/workflowRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/WorkflowRule" },
+      "description": "User visual automation workflow rules owned by userId."
     },
     "/public_policies/{policyId}": {
       "schema": { "$ref": "#/entities/PublicPolicy" },

@@ -26,6 +26,7 @@ import {
   ShieldCheck,
   Rocket,
 } from 'lucide-react';
+import DOMPurify from 'dompurify';
 import {
   UnifiedStudioWorkspace,
   WorkspaceTurn,
@@ -207,6 +208,12 @@ export const GoogleAIStudioWorkbench: React.FC<GoogleAIStudioWorkbenchProps> = (
   const [isAuditing, setIsAuditing] = useState<boolean>(false);
   const [isFixingAudit, setIsFixingAudit] = useState<boolean>(false);
   const [isSyncingDeps, setIsSyncingDeps] = useState<boolean>(false);
+  const [isProToolsOpen, setIsProToolsOpen] = useState<boolean>(false);
+  const [proTab, setProTab] = useState<'audit' | 'erd' | 'diff'>('audit');
+  const [proAuditRes, setProAuditRes] = useState<any>(null);
+  const [proErdRes, setProErdRes] = useState<any>(null);
+  const [proDiffRes, setProDiffRes] = useState<any>(null);
+  const [proBusy, setProBusy] = useState<boolean>(false);
 
   // Keys & Local llama.cpp Config State
   const [geminiKeyInput, setGeminiKeyInput] = useState<string>('');
@@ -1604,20 +1611,202 @@ export const GoogleAIStudioWorkbench: React.FC<GoogleAIStudioWorkbenchProps> = (
       </div>
     ) : null;
 
+  const handleOpenProTools = async () => {
+    if (!builtApp) return;
+    setIsProToolsOpen(true);
+    setProBusy(true);
+    const filesMap = isCodeDirty ? draftFiles : builtApp.files || { 'index.html': builtApp.code };
+    const previousText = builtApp.versions?.[0]?.code || builtApp.code || '';
+    const currentText = isCodeDirty ? bundleFilesToHtml(draftFiles) : builtApp.code || '';
+    try {
+      const [aRes, eRes, dRes] = await Promise.all([
+        fetch('/api/super/code/audit-pro', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: filesMap, compiledHtml: currentText }),
+        }),
+        fetch('/api/super/code/erd', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: filesMap }),
+        }),
+        fetch('/api/super/code/diff', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ before: previousText, after: currentText }),
+        }),
+      ]);
+      if (aRes.ok) setProAuditRes(await aRes.json());
+      if (eRes.ok) setProErdRes(await eRes.json());
+      if (dRes.ok) setProDiffRes(await dRes.json());
+    } catch {
+      showToast('Could not run Code Pro checks.');
+    } finally {
+      setProBusy(false);
+    }
+  };
+
+  const handleDownloadDeployBundle = async () => {
+    if (!builtApp) return;
+    const filesMap = isCodeDirty ? draftFiles : builtApp.files || { 'index.html': builtApp.code };
+    const res = await fetch('/api/super/code/deploy-bundle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: builtApp.title, files: filesMap, platform: 'firebase' }),
+    });
+    if (!res.ok) {
+      showToast('Failed to generate Deploy Bundle.');
+      return;
+    }
+    const data = await res.json();
+    if (!data?.zipBase64) {
+      showToast('Empty Deploy Bundle response.');
+      return;
+    }
+    const bin = atob(data.zipBase64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: 'application/zip' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${builtApp.title.toLowerCase().replace(/[^a-z0-9]/g, '_')}_deploy_bundle.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Downloaded Production Deploy Bundle ZIP (.firebaserc + Dockerfile).');
+  };
+
   const publishModal = builtApp ? (
-    <StudioDeployModal
-      isOpen={isPublishModalOpen}
-      onClose={() => setIsPublishModalOpen(false)}
-      appTitle={builtApp.title}
-      config={projectConfig}
-      publishMeta={builtApp.publishMeta}
-      isPublishing={isPublishing}
-      onPublishLiveSnapshot={handlePublishApp}
-      onPrepareDeployArtifacts={handlePrepareDeployArtifacts}
-      onPushToGitHub={handlePushToGitHub}
-      onDownloadZip={() => handleDownloadZip(builtApp)}
-      onDownloadHtml={() => handleDownloadApp(builtApp)}
-    />
+    <>
+      <StudioDeployModal
+        isOpen={isPublishModalOpen}
+        onClose={() => setIsPublishModalOpen(false)}
+        appTitle={builtApp.title}
+        config={projectConfig}
+        publishMeta={builtApp.publishMeta}
+        isPublishing={isPublishing}
+        onPublishLiveSnapshot={handlePublishApp}
+        onPrepareDeployArtifacts={handlePrepareDeployArtifacts}
+        onPushToGitHub={handlePushToGitHub}
+        onDownloadZip={() => handleDownloadZip(builtApp)}
+        onDownloadHtml={() => handleDownloadApp(builtApp)}
+      />
+
+      {isProToolsOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-4xl max-h-[88dvh] flex flex-col bg-[#121417] border border-[#2C2E33] rounded-2xl overflow-hidden text-[#E3E3E3] shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#25272C] bg-[#181A1E]">
+              <div className="text-sm font-semibold text-white flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                <span>Code Studio Pro Inspector · {builtApp.title}</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {(['audit', 'erd', 'diff'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setProTab(t)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium uppercase ${
+                      proTab === t ? 'bg-[#8AB4F8] text-[#111]' : 'bg-[#23252A] text-[#C4C7C5]'
+                    }`}
+                  >
+                    {t === 'audit' ? 'WCAG & SRI Audit' : t === 'erd' ? 'Database ERD' : 'Version Diff'}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={handleDownloadDeployBundle}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold flex items-center gap-1"
+                >
+                  <FolderArchive className="w-3.5 h-3.5" />
+                  <span>Deploy Bundle ZIP</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsProToolsOpen(false)}
+                  className="p-1.5 rounded-lg text-[#9AA0A6] hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs chat-scroll-area">
+              {proBusy ? (
+                <div className="py-12 flex items-center justify-center gap-2 text-[#9AA0A6]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#8AB4F8]" />
+                  <span>Analyzing Accessibility, Security SRI, Schema ERD &amp; Diff...</span>
+                </div>
+              ) : proTab === 'audit' ? (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-xl bg-[#1A1D22] border border-[#2C2F36] flex items-center justify-between">
+                    <span>Accessibility &amp; Security Pro Score</span>
+                    <span className="text-base font-bold text-emerald-400">
+                      {proAuditRes?.wcagScore ?? '—'}/100
+                    </span>
+                  </div>
+                  {(proAuditRes?.accessibilityIssues || []).length === 0 &&
+                  (proAuditRes?.cdnSecurityIssues || []).length === 0 &&
+                  (proAuditRes?.leakedSecrets || []).length === 0 ? (
+                    <div className="p-4 rounded-xl bg-emerald-950/30 border border-emerald-500/30 text-emerald-200">
+                      Zero WCAG contrast, semantic HTML, leaked secret, or CDN SRI warnings found.
+                    </div>
+                  ) : (
+                    <>
+                      {(proAuditRes?.accessibilityIssues || []).map((f: any, idx: number) => (
+                        <div key={`a_${idx}`} className="p-3 rounded-xl bg-[#1A1D22] border border-[#2C2F36] space-y-1">
+                          <div className="font-semibold text-amber-300">
+                            [{String(f.severity || 'warning').toUpperCase()}] {f.rule}
+                          </div>
+                          <div className="text-[#C4C7C5]">{f.detail}</div>
+                        </div>
+                      ))}
+                      {(proAuditRes?.cdnSecurityIssues || []).map((c: any, idx: number) => (
+                        <div key={`c_${idx}`} className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/35 space-y-1">
+                          <div className="font-semibold text-rose-300">CDN Security: {c.url}</div>
+                          <div className="text-[#E3E3E3]">{c.reason}</div>
+                          <div className="text-[11px] text-emerald-300">Fix: {c.fix}</div>
+                        </div>
+                      ))}
+                      {(proAuditRes?.leakedSecrets || []).map((s: any, idx: number) => (
+                        <div key={`s_${idx}`} className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/50 space-y-1">
+                          <div className="font-semibold text-rose-300">Secret Leak Detected: {s.type}</div>
+                          <div className="text-[#C4C7C5] font-mono">{s.preview}</div>
+                        </div>
+                      ))}
+                    </>
+                  )}
+                </div>
+              ) : proTab === 'erd' ? (
+                <div className="space-y-3">
+                  <div className="text-[#9AA0A6]">
+                    Extracted Entities: {proErdRes?.entities?.length ?? 0}
+                  </div>
+                  {proErdRes?.svgDiagram ? (
+                    <div
+                      className="p-3 rounded-xl bg-black border border-[#2C2F36] overflow-x-auto"
+                      dangerouslySetInnerHTML={{
+                        __html: DOMPurify.sanitize(proErdRes.svgDiagram, {
+                          USE_PROFILES: { svg: true, svgFilters: true },
+                        }),
+                      }}
+                    />
+                  ) : (
+                    <div className="p-4 rounded-xl bg-[#1A1D22] border border-[#2C2F36] text-[#9AA0A6]">
+                      No SQL/Prisma/Interface tables detected in current project files.
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <pre className="p-3 rounded-xl bg-black border border-[#2C2F36] font-mono text-[11px] text-slate-200 whitespace-pre-wrap overflow-x-auto">
+                  {proDiffRes?.unifiedDiff || 'No line changes detected against initial snapshot.'}
+                </pre>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   ) : null;
 
   const activeCategoryLabel =
@@ -1669,6 +1858,14 @@ export const GoogleAIStudioWorkbench: React.FC<GoogleAIStudioWorkbenchProps> = (
           <span>{builtApp.auditReport.score}/100</span>
         </span>
       )}
+      <button
+        onClick={handleOpenProTools}
+        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1E1F20] hover:bg-[#28292C] border border-[#323438] text-xs font-medium text-emerald-300 whitespace-nowrap"
+        title="WCAG Audit Pro, Database ERD & Version Diff"
+      >
+        <ShieldCheck className="w-3.5 h-3.5" />
+        <span>Pro Audit</span>
+      </button>
       <button
         onClick={() => setIsPublishModalOpen(true)}
         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1E1F20] hover:bg-[#28292C] border border-[#323438] text-xs font-medium text-[#E3E3E3] whitespace-nowrap"

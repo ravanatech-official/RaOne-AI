@@ -19,6 +19,9 @@ import {
   X,
   LogIn,
   UserPlus,
+  Cpu,
+  Activity,
+  Command,
 } from 'lucide-react';
 import { Conversation, ProjectItem } from '../types/index.ts';
 
@@ -56,6 +59,9 @@ interface SidebarProps {
   onSelectProject?: (id: string | null) => void;
   onCreateProject?: (name: string) => void;
   onDeleteProject?: (id: string) => void;
+  onOpenJarvis?: (tab?: 'live' | 'agent' | 'memory') => void;
+  onOpenSuperCenter?: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -89,6 +95,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectProject,
   onCreateProject,
   onDeleteProject,
+  onOpenJarvis,
+  onOpenSuperCenter,
+  onOpenCommandPalette,
 }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -217,6 +226,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Main Navigation Items list */}
       <div className="px-3 py-1 space-y-0.5">
+        {onOpenJarvis && (
+          <button
+            onClick={() => onOpenJarvis('live')}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 mb-1 rounded-lg text-sm bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 text-white transition-colors group"
+            title={`J.A.R.V.I.S. Live Voice, Camera/Screen Vision & Autonomous Agent (${modKey}+J)`}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Cpu className="w-4 h-4 text-sky-400 shrink-0 group-hover:scale-110 transition-transform" />
+              <span className="font-semibold text-sky-200 group-hover:text-white transition-colors truncate">
+                J.A.R.V.I.S. & Agent
+              </span>
+            </span>
+            <span className="text-[10px] text-sky-300/80 font-mono px-1.5 py-0.5 rounded bg-black/40 border border-sky-500/25 shrink-0">
+              {modKey} J
+            </span>
+          </button>
+        )}
+
+        {(onOpenSuperCenter || onOpenCommandPalette) && (
+          <div className="grid grid-cols-2 gap-1.5 mb-1.5">
+            {onOpenSuperCenter && (
+              <button
+                onClick={onOpenSuperCenter}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs bg-emerald-500/10 border border-emerald-500/25 hover:bg-emerald-500/20 text-emerald-200 font-medium transition-colors"
+                title={`System Health, Blaze Cost Meter & Audit (${modKey}+Shift+K)`}
+              >
+                <Activity className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">System</span>
+              </button>
+            )}
+            {onOpenCommandPalette && (
+              <button
+                onClick={onOpenCommandPalette}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs bg-[#141414] border border-[#2a2a2a] hover:bg-[#1e1e1e] text-[#d4d4d4] font-medium transition-colors"
+                title={`Quick Command Palette (${modKey}+Space)`}
+              >
+                <Command className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="truncate">Commands</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* RaOne Code Studio Button (Google AI Studio Developer Workbench & Playground) */}
         <button
           onClick={onOpenAIStudio}

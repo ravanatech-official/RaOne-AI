@@ -13,6 +13,9 @@ import { VoiceModal } from './components/VoiceModal.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { AIStudioHubModal } from './components/AIStudioHubModal.tsx';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal.tsx';
+import { OfflineIndicator } from './components/PWAInstallBanner.tsx';
+import { CommandPaletteModal, type CommandPaletteAction } from './components/CommandPaletteModal.tsx';
+import { SuperControlCenterModal } from './components/SuperControlCenterModal.tsx';
 import { useRaOneVoice } from './hooks/useRaOneVoice.ts';
 import { Conversation, ChatMessage, ProjectItem } from './types/index.ts';
 import { subscribeToAuth } from './lib/firebase.ts';
@@ -62,6 +65,11 @@ const LibraryWindow = React.lazy(() =>
 );
 const PluginsWindow = React.lazy(() =>
   import('./components/PluginsWindow.tsx').then((m) => ({ default: m.PluginsWindow }))
+);
+const JarvisCommandModal = React.lazy(() =>
+  import('./components/JarvisCommandModal.tsx').then((m) => ({
+    default: m.JarvisCommandModal,
+  }))
 );
 
 function getConversationsStorageKey(uid?: string | null): string {
@@ -155,6 +163,11 @@ export default function App() {
   const [temporaryMessages, setTemporaryMessages] = useState<ChatMessage[]>([]);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [isJarvisModalOpen, setIsJarvisModalOpen] = useState<boolean>(false);
+  const [jarvisInitialTab, setJarvisInitialTab] = useState<'live' | 'agent' | 'memory'>('live');
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
+  const [isSuperCenterOpen, setIsSuperCenterOpen] = useState<boolean>(false);
+  const [superCenterTab, setSuperCenterTab] = useState<'health' | 'cost' | 'workflows' | 'audit' | 'tour'>('health');
 
   const closeSidebarIfMobile = useCallback(() => {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -189,6 +202,20 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
 
+      // Ctrl+Shift+K / Cmd+Shift+K: Open Super System Center
+      if (isMod && e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsSuperCenterOpen((prev) => !prev);
+        return;
+      }
+
+      // Ctrl+Space / Cmd+Space: Open Universal Command Palette
+      if (isMod && e.code === 'Space') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+
       // Ctrl+K / Cmd+K: Start new chat & focus input
       if (isMod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -220,6 +247,14 @@ export default function App() {
         return;
       }
 
+      // Ctrl+J / Cmd+J: Open J.A.R.V.I.S. & Autonomous Agent
+      if (isMod && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setJarvisInitialTab('live');
+        setIsJarvisModalOpen((prev) => !prev);
+        return;
+      }
+
       // Ctrl+Shift+V / Cmd+Shift+V: Voice Mode
       if (isMod && e.shiftKey && e.key.toLowerCase() === 'v') {
         e.preventDefault();
@@ -236,6 +271,8 @@ export default function App() {
 
       // Escape: Close modals
       if (e.key === 'Escape') {
+        if (isCommandPaletteOpen) setIsCommandPaletteOpen(false);
+        if (isSuperCenterOpen) setIsSuperCenterOpen(false);
         if (isShortcutsOpen) setIsShortcutsOpen(false);
         if (isSettingsOpen) setIsSettingsOpen(false);
         if (isAuthModalOpen) setIsAuthModalOpen(false);
@@ -243,12 +280,13 @@ export default function App() {
         if (isVoiceModalOpen) setIsVoiceModalOpen(false);
         if (isUpgradeModalOpen) setIsUpgradeModalOpen(false);
         if (isGoogleAIStudioOpen) setIsGoogleAIStudioOpen(false);
+        if (isJarvisModalOpen) setIsJarvisModalOpen(false);
       }
     };
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [isAuthModalOpen, isSettingsOpen, isShortcutsOpen, isStudioHubOpen, isVoiceModalOpen, isUpgradeModalOpen, isGoogleAIStudioOpen]);
+  }, [isAuthModalOpen, isSettingsOpen, isShortcutsOpen, isStudioHubOpen, isVoiceModalOpen, isUpgradeModalOpen, isGoogleAIStudioOpen, isJarvisModalOpen, isCommandPaletteOpen, isSuperCenterOpen]);
 
   const effectiveUser = currentUser || demoSession;
   const activeUid = effectiveUser?.uid || null;
@@ -500,10 +538,14 @@ export default function App() {
     return () => window.removeEventListener('wheel', handleGlobalWheel);
   }, []);
 
-  // Voice Hook with "Hey RaOne" Wake Word
+  // Voice Hook with "Hey RaOne" & "Hey Jarvis" Wake Words
   const voice = useRaOneVoice({
     onWakeWordTriggered: () => {
       setIsVoiceModalOpen(true);
+    },
+    onJarvisWakeTriggered: () => {
+      setJarvisInitialTab('live');
+      setIsJarvisModalOpen(true);
     },
     onCommandRecognized: (command) => {
       if (command.trim()) {
@@ -1196,6 +1238,20 @@ export default function App() {
         }}
         onCreateProject={handleCreateProject}
         onDeleteProject={handleDeleteProject}
+        onOpenJarvis={(tab = 'live') => {
+          setJarvisInitialTab(tab);
+          setIsJarvisModalOpen(true);
+          closeSidebarIfMobile();
+        }}
+        onOpenSuperCenter={() => {
+          setSuperCenterTab('health');
+          setIsSuperCenterOpen(true);
+          closeSidebarIfMobile();
+        }}
+        onOpenCommandPalette={() => {
+          setIsCommandPaletteOpen(true);
+          closeSidebarIfMobile();
+        }}
       />
 
       {/* Main Chat Workspace, Library Window, or Plugins Window */}
@@ -1222,6 +1278,7 @@ export default function App() {
         </Suspense>
       ) : (
       <div className="flex-1 min-w-0 min-h-0 flex flex-col h-full overflow-hidden relative bg-[#000000]">
+        <OfflineIndicator />
         {/* Top Header */}
         <ChatHeader
           isSidebarOpen={isSidebarOpen}
@@ -1248,6 +1305,14 @@ export default function App() {
           onOpenAuth={(mode = 'signin') => {
             setAuthModalMode(mode);
             setIsAuthModalOpen(true);
+          }}
+          onOpenJarvis={(tab = 'live') => {
+            setJarvisInitialTab(tab);
+            setIsJarvisModalOpen(true);
+          }}
+          onOpenSuperCenter={() => {
+            setSuperCenterTab('health');
+            setIsSuperCenterOpen(true);
           }}
         />
 
@@ -1341,6 +1406,7 @@ export default function App() {
                   key={message.id}
                   message={message}
                   onSpeak={voice.speakText}
+                  onQuickReply={(q) => handleSendMessage(q)}
                   onRegenerate={() => {
                     const prevUserMsg = activeConversation.messages
                       .slice(0, idx)
@@ -1544,7 +1610,183 @@ export default function App() {
             onClose={() => setIsDocumentStudioOpen(false)}
           />
         )}
+
+        {/* Ultra Powerful J.A.R.V.I.S. Live Engine & Autonomous Agent */}
+        {isJarvisModalOpen && (
+          <JarvisCommandModal
+            isOpen={isJarvisModalOpen}
+            onClose={() => setIsJarvisModalOpen(false)}
+            initialTab={jarvisInitialTab}
+            onNavigateWorkspace={(target) => {
+              setIsJarvisModalOpen(false);
+              if (target === 'code') setIsGoogleAIStudioOpen(true);
+              else if (target === 'vision') setIsVisionStudioOpen(true);
+              else if (target === 'cinema') setIsMotionStudioOpen(true);
+              else if (target === 'music') setIsAudioStudioOpen(true);
+              else if (target === 'document') setIsDocumentStudioOpen(true);
+              else if (target === 'library') {
+                setIsPluginsOpen(false);
+                setIsLibraryOpen(true);
+              } else if (target === 'plugins') {
+                setIsLibraryOpen(false);
+                setOpenPluginsCustomBuilder(false);
+                setIsPluginsOpen(true);
+              } else if (target === 'settings') {
+                setSettingsInitialSection('general');
+                setIsSettingsOpen(true);
+              }
+            }}
+          />
+        )}
       </Suspense>
+
+      {/* Universal Command Palette (Logic 92: Ctrl/Cmd+Space) */}
+      <CommandPaletteModal
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        actions={[
+          {
+            id: 'jarvis-live',
+            label: 'Open J.A.R.V.I.S. Live Voice & Screen HUD',
+            subtitle: 'Talk live in Sinhala, Singlish, or English (Ctrl/Cmd+J)',
+            keywords: 'jarvis voice live mic screen camera hud',
+            icon: 'jarvis',
+            onRun: () => {
+              setJarvisInitialTab('live');
+              setIsJarvisModalOpen(true);
+            },
+          },
+          {
+            id: 'jarvis-agent',
+            label: 'Launch Autonomous Multi-Step Agent',
+            subtitle: 'Tree-of-Thoughts & Parallel Tool execution',
+            keywords: 'agent autonomous research mission',
+            icon: 'agent',
+            onRun: () => {
+              setJarvisInitialTab('agent');
+              setIsJarvisModalOpen(true);
+            },
+          },
+          {
+            id: 'super-health',
+            label: 'System Diagnostics & Blaze $0 Cost Meter',
+            subtitle: '1-Click self-check, Semantic Cache, Workflows & Security Audit',
+            keywords: 'health diagnostics cost blaze cache audit workflows mcp',
+            icon: 'super',
+            onRun: () => {
+              setSuperCenterTab('health');
+              setIsSuperCenterOpen(true);
+            },
+          },
+          {
+            id: 'super-tour',
+            label: '30-Second Power Tour & Share Rooms',
+            subtitle: 'Interactive tour & team collaboration room link',
+            keywords: 'tour help guide share room',
+            icon: 'super',
+            onRun: () => {
+              setSuperCenterTab('tour');
+              setIsSuperCenterOpen(true);
+            },
+          },
+          {
+            id: 'high-contrast',
+            label: 'Toggle High-Contrast Accessibility Mode',
+            subtitle: 'Boost typography and border visibility across all studios',
+            keywords: 'contrast accessibility wcag theme',
+            icon: 'contrast',
+            onRun: () => {
+              const cur = document.documentElement.dataset.highContrast === 'true';
+              document.documentElement.dataset.highContrast = cur ? 'false' : 'true';
+            },
+          },
+          {
+            id: 'code-studio',
+            label: 'Open RaOne Code Studio',
+            subtitle: 'Full-stack AI builder, WCAG Audit Pro, ERD & Deploy Bundle',
+            keywords: 'code studio app builder audit erd',
+            icon: 'code',
+            onRun: () => setIsGoogleAIStudioOpen(true),
+          },
+          {
+            id: 'vision-studio',
+            label: 'Open RaOne Vision Studio',
+            subtitle: 'High-fidelity image generation & brand art',
+            keywords: 'vision image logo art',
+            icon: 'vision',
+            onRun: () => setIsVisionStudioOpen(true),
+          },
+          {
+            id: 'cinema-studio',
+            label: 'Open RaOne Cinema Studio',
+            subtitle: 'AI video synthesis & 5-scene storyboard builder',
+            keywords: 'cinema video motion storyboard',
+            icon: 'cinema',
+            onRun: () => setIsMotionStudioOpen(true),
+          },
+          {
+            id: 'music-studio',
+            label: 'Open RaOne Music Studio',
+            subtitle: 'AI music, vocals & audio mastering',
+            keywords: 'music audio song vocals',
+            icon: 'music',
+            onRun: () => setIsAudioStudioOpen(true),
+          },
+          {
+            id: 'doc-studio',
+            label: 'Open RaOne Document Studio',
+            subtitle: 'PDF, Word, Excel formulas & bilingual briefs',
+            keywords: 'document pdf docx xlsx slides contract',
+            icon: 'doc',
+            onRun: () => setIsDocumentStudioOpen(true),
+          },
+          {
+            id: 'files-library',
+            label: 'Open RaOne Files Library',
+            subtitle: 'Deduplicated workspace cloud vault',
+            keywords: 'files library vault storage',
+            icon: 'library',
+            onRun: () => {
+              setIsPluginsOpen(false);
+              setIsLibraryOpen(true);
+            },
+          },
+          {
+            id: 'plugins-library',
+            label: 'Open RaOne Plugins Library',
+            subtitle: 'API connectors, OpenAPI importer & MCP tools',
+            keywords: 'plugins api mcp webhook',
+            icon: 'plugins',
+            onRun: () => {
+              setIsLibraryOpen(false);
+              setOpenPluginsCustomBuilder(false);
+              setIsPluginsOpen(true);
+            },
+          },
+          {
+            id: 'settings',
+            label: 'Open Settings Center',
+            subtitle: 'Providers, BYOK Vault & Local Models',
+            keywords: 'settings keys local llm',
+            icon: 'settings',
+            onRun: () => {
+              setSettingsInitialSection('general');
+              setIsSettingsOpen(true);
+            },
+          },
+        ] satisfies CommandPaletteAction[]}
+      />
+
+      {/* Super System Control Center (Diagnostics, Blaze $0 Meter, Workflows & Audit Chain) */}
+      <SuperControlCenterModal
+        isOpen={isSuperCenterOpen}
+        onClose={() => setIsSuperCenterOpen(false)}
+        initialTab={superCenterTab}
+        onOpenJarvis={(t) => {
+          setJarvisInitialTab(t);
+          setIsJarvisModalOpen(true);
+        }}
+      />
     </div>
   );
 }
