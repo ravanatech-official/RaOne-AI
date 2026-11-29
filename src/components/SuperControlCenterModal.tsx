@@ -24,7 +24,7 @@ interface SuperControlCenterModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialTab?: SuperTab;
-  onOpenJarvis?: (tab: 'live' | 'agent' | 'memory') => void;
+  onOpenJarvis?: (tab: 'live' | 'agent' | 'memory' | 'skills') => void;
   onOpenShareRoom?: (roomId: string) => void;
 }
 
@@ -260,19 +260,33 @@ export const SuperControlCenterModal: React.FC<SuperControlCenterModalProps> = (
         <div className="flex-1 overflow-y-auto p-5 space-y-5 chat-scroll-area">
           {tab === 'health' && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="text-sm font-semibold text-white">
                   1-Click System Self-Check &amp; Recovery
                 </div>
-                <button
-                  type="button"
-                  onClick={loadAll}
-                  disabled={loading}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white flex items-center gap-1.5"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                  <span>Re-run Self-Check</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {onOpenJarvis && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenJarvis('skills');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-xs font-semibold text-slate-950"
+                    >
+                      Open 200 Logics &amp; Skills
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={loadAll}
+                    disabled={loading}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white flex items-center gap-1.5"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                    <span>Re-run Self-Check</span>
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

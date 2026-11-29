@@ -166,7 +166,7 @@ export default function App() {
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [isJarvisModalOpen, setIsJarvisModalOpen] = useState<boolean>(false);
-  const [jarvisInitialTab, setJarvisInitialTab] = useState<'live' | 'agent' | 'memory'>('live');
+  const [jarvisInitialTab, setJarvisInitialTab] = useState<'live' | 'agent' | 'memory' | 'skills'>('live');
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [isSuperCenterOpen, setIsSuperCenterOpen] = useState<boolean>(false);
   const [superCenterTab, setSuperCenterTab] = useState<'health' | 'cost' | 'pro' | 'workflows' | 'audit' | 'tour'>('health');
@@ -1763,6 +1763,17 @@ export default function App() {
             icon: 'agent',
             onRun: () => {
               setJarvisInitialTab('agent');
+              setIsJarvisModalOpen(true);
+            },
+          },
+          {
+            id: 'jarvis-skills',
+            label: 'Explore 200 Super Logics & 200 Skills',
+            subtitle: 'Sandboxed Skills Runner, Swarm DAG Planner & Procedural Macros',
+            keywords: 'skills logics 200 swarm macro sandbox dry-run',
+            icon: 'jarvis',
+            onRun: () => {
+              setJarvisInitialTab('skills');
               setIsJarvisModalOpen(true);
             },
           },

@@ -84,6 +84,13 @@ export function useJarvisLive(options: UseJarvisLiveOptions = {}) {
   const [detectedUrgency, setDetectedUrgency] = useState<'calm' | 'normal' | 'urgent'>('normal');
   const [silentMode, setSilentMode] = useState(false);
   const [hudAnnotations, setHudAnnotations] = useState<HudAnnotation[]>([]);
+  const [hazardAlert, setHazardAlert] = useState<string | null>(null);
+  const [lastSkillResult, setLastSkillResult] = useState<{
+    skillId: string;
+    skillName: string;
+    summary: string;
+    dryRun?: boolean;
+  } | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const inputCtxRef = useRef<AudioContext | null>(null);
@@ -270,6 +277,8 @@ export function useJarvisLive(options: UseJarvisLiveOptions = {}) {
       setLiveError(null);
       setStaticFramesSkipped(0);
       setHudAnnotations([]);
+      setHazardAlert(null);
+      setLastSkillResult(null);
       setSilentMode(Boolean(opts?.silentMode));
       setConnectionState('connecting');
 
@@ -382,6 +391,17 @@ export function useJarvisLive(options: UseJarvisLiveOptions = {}) {
           } else if (msg.type === 'hud_annotation' && msg.annotation) {
             const ann = msg.annotation as HudAnnotation;
             setHudAnnotations((prev) => [...prev.slice(-4), ann]);
+          } else if (msg.type === 'hazard_alert' && msg.message) {
+            setHazardAlert(String(msg.message));
+            appendTranscript('system', String(msg.message));
+          } else if (msg.type === 'skill_result' && msg.skillId) {
+            setLastSkillResult({
+              skillId: String(msg.skillId),
+              skillName: String(msg.skillName || msg.skillId),
+              summary: String(msg.summary || ''),
+              dryRun: Boolean(msg.dryRun),
+            });
+            appendTranscript('system', `[Skill ${msg.skillId}] ${msg.summary}`);
           } else if (msg.type === 'status' && msg.state === 'idle_sleep') {
             appendTranscript(
               'system',
@@ -451,14 +471,30 @@ export function useJarvisLive(options: UseJarvisLiveOptions = {}) {
     setHudAnnotations([]);
   }, []);
 
-  const sendTextNudge = useCallback((text: string) => {
-    const clean = text.trim();
-    if (!clean) return;
+  const clearHazardAlert = useCallback(() => {
+    setHazardAlert(null);
+  }, []);
+
+  const triggerBargeIn = useCallback(() => {
+    stopPlaybackQueue();
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'text', text: clean }));
-      appendTranscript('user', clean);
+      wsRef.current.send(JSON.stringify({ type: 'barge_in' }));
     }
-  }, [appendTranscript]);
+  }, [stopPlaybackQueue]);
+
+  const sendTextNudge = useCallback(
+    (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({ type: 'text', text: clean, urgency: detectedUrgency })
+        );
+        appendTranscript('user', clean);
+      }
+    },
+    [appendTranscript, detectedUrgency]
+  );
 
   const startVisionStream = useCallback(
     async (mode: 'camera' | 'screen', previewEl?: HTMLVideoElement | null) => {
@@ -568,12 +604,16 @@ export function useJarvisLive(options: UseJarvisLiveOptions = {}) {
     detectedUrgency,
     silentMode,
     hudAnnotations,
+    hazardAlert,
+    lastSkillResult,
     startSession,
     stopSession,
     toggleMute,
     toggleVad,
     toggleSilentMode,
     clearAnnotations,
+    clearHazardAlert,
+    triggerBargeIn,
     sendTextNudge,
     startVisionStream,
     stopVideoCapture,

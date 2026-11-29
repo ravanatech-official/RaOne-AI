@@ -56,8 +56,16 @@ import {
   queryVaultGraphRag,
   recordEpisodicOutcome,
   findBestEpisodicStrategy,
+  getTenantMemoryVersion,
+  bumpTenantMemoryVersion,
   type SuperMemoryItem,
 } from './server_memory_rag.ts';
+import { matchSkillsForGoal } from './server_v2_skills_catalog.ts';
+import {
+  buildHyperSwarmDagPlan,
+  executeSandboxedSkill,
+  executeProceduralMacro,
+} from './server_v2_hyper_engine.ts';
 import type { PlanId } from './src/lib/pricingCatalog.ts';
 
 export type JarvisToolName =
@@ -70,6 +78,8 @@ export type JarvisToolName =
   | 'list_or_run_plugin'
   | 'save_long_term_memory'
   | 'navigate_workspace'
+  | 'execute_super_skill'
+  | 'run_procedural_macro'
   | 'parallel_tools'
   | 'finish_mission';
 
@@ -125,6 +135,9 @@ export interface JarvisMissionRecord {
   goal: string;
   languageHint?: string;
   totPlanSummary?: string;
+  swarmCheckpointId?: string;
+  matchedSkills?: Array<{ id: string; name: string; permissionScope: string; studioTarget: string }>;
+  dryRun?: boolean;
   critiqueScore?: number;
   critiqueNotes?: string;
   quickSuggestions?: string[];
@@ -168,7 +181,7 @@ export type JarvisSseEvent =
 // Blaze Zero-Cost Optimization: In-Memory Memory Cache + Active Run Registry
 // =========================================================================
 const MEMORY_CACHE_TTL_MS = 120_000;
-const memoryCache = new Map<string, { items: JarvisMemoryItem[]; fetchedAt: number }>();
+const memoryCache = new Map<string, { items: JarvisMemoryItem[]; fetchedAt: number; version: number }>();
 
 interface ActiveMissionControl {
   tenantId: string;
@@ -248,13 +261,14 @@ export async function listJarvisMemory(
   projectScope?: string
 ): Promise<JarvisMemoryItem[]> {
   const cached = memoryCache.get(tenantId);
+  const curVersion = getTenantMemoryVersion(tenantId);
   let items: JarvisMemoryItem[];
-  if (cached && Date.now() - cached.fetchedAt < MEMORY_CACHE_TTL_MS) {
+  if (cached && cached.version === curVersion && Date.now() - cached.fetchedAt < MEMORY_CACHE_TTL_MS) {
     items = cached.items;
   } else {
     const raw = await readTenantCollection<JarvisMemoryItem[]>(tenantId, 'jarvis_memory', []);
     items = Array.isArray(raw) ? raw.slice(0, 30) : [];
-    memoryCache.set(tenantId, { items, fetchedAt: Date.now() });
+    memoryCache.set(tenantId, { items, fetchedAt: Date.now(), version: curVersion });
   }
   if (projectScope) {
     return items.filter((m) => !m.projectScope || m.projectScope === projectScope);
@@ -274,7 +288,12 @@ export async function addJarvisMemoryFact(
     category,
     projectScope,
   });
-  memoryCache.set(tenantId, { items: res.allItems as SuperMemoryItem[], fetchedAt: Date.now() });
+  const nextVer = bumpTenantMemoryVersion(tenantId);
+  memoryCache.set(tenantId, {
+    items: res.allItems as SuperMemoryItem[],
+    fetchedAt: Date.now(),
+    version: nextVer,
+  });
   return res.item;
 }
 
@@ -291,7 +310,8 @@ export async function deleteJarvisMemoryFact(tenantId: string, memoryId: string)
       return filtered;
     }
   );
-  memoryCache.set(tenantId, { items: nextList, fetchedAt: Date.now() });
+  const nextVer = bumpTenantMemoryVersion(tenantId);
+  memoryCache.set(tenantId, { items: nextList, fetchedAt: Date.now(), version: nextVer });
   return removed;
 }
 
@@ -473,6 +493,7 @@ async function askPlannerNextAction(opts: {
   goal: string;
   normalizedGoalHint?: string;
   totSummary?: string;
+  matchedSkillsBlock?: string;
   crossStudioContext?: string;
   episodicTip?: string;
   memories: JarvisMemoryItem[];
@@ -516,8 +537,10 @@ ALLOWED TOOLS:
 7. "list_or_run_plugin" -> args: { "action": "list" | "dispatch_webhook", "eventTitle": "...", "summary": "..." } (Note: dispatch_webhook pauses for user confirmation!)
 8. "save_long_term_memory" -> args: { "fact": "short clear user preference or project fact", "category": "preference" | "project" | "workflow" | "identity" }
 9. "navigate_workspace" -> args: { "target": "code" | "vision" | "cinema" | "music" | "document" | "library" | "plugins" | "settings" }
-10. "parallel_tools" -> args: { "tasks": [ { "tool": "web_deep_research" | "generate_vision_art" | "search_files_library" | "create_document_deliverable", "args": { ... } } ] } (Up to 3 independent tasks executed simultaneously!)
-11. "finish_mission" -> args: {}, "finalAnswer": "Clear helpful final summary in the user's language (Sinhala, Singlish, or English matching their goal!)"
+10. "execute_super_skill" -> args: { "skillId": "S001..S200", "inputText": "task input", "dryRun": false } (Runs any specialized Super Skill from the 200-skill modular catalog!)
+11. "run_procedural_macro" -> args: { "macroId": "mac_...", "inputText": "context" } (Runs a saved user multi-skill workflow chain)
+12. "parallel_tools" -> args: { "tasks": [ { "tool": "web_deep_research" | "generate_vision_art" | "search_files_library" | "create_document_deliverable" | "execute_super_skill", "args": { ... } } ] } (Up to 3 independent tasks executed simultaneously!)
+13. "finish_mission" -> args: {}, "finalAnswer": "Clear helpful final summary in the user's language (Sinhala, Singlish, or English matching their goal!)"
 
 RULES:
 - Never repeat the exact same tool call with identical args if it already ran.
@@ -528,6 +551,7 @@ RULES:
   const userPrompt = `USER GOAL:\n"${opts.goal}"
 ${opts.normalizedGoalHint && opts.normalizedGoalHint !== opts.goal ? `NORMALIZED INTENT:\n"${opts.normalizedGoalHint}"\n` : ''}
 ${opts.totSummary ? `PLAN STRATEGY:\n${opts.totSummary}\n` : ''}
+${opts.matchedSkillsBlock ? `MATCHED SUPER SKILLS (200-SKILL MATRIX):\n${opts.matchedSkillsBlock}\n` : ''}
 ${opts.episodicTip ? `PAST SUCCESSFUL STRATEGY:\n${opts.episodicTip}\n` : ''}
 ${opts.crossStudioContext ? `CROSS-STUDIO WORKSPACE CONTEXT:\n${opts.crossStudioContext}\n` : ''}
 USER LONG-TERM MEMORY:\n${memoryBlock}\n\nPREVIOUS OBSERVATIONS:\n${obsBlock}\n\nChoose the best next JSON action:`;
@@ -636,6 +660,7 @@ export interface RunAutonomousMissionOptions {
   maxSteps?: number;
   projectScope?: string;
   resumeFromMissionId?: string;
+  dryRun?: boolean;
   plan: PlanId;
   geminiClient: GoogleGenAI | null;
   byok: ByokKeyMap;
@@ -661,6 +686,7 @@ export async function runAutonomousMission(
 
   const intentInfo = normalizeSinglishIntent(cleanGoal);
   const totPlan = buildTreeOfThoughtsPlan(intentInfo.normalized);
+  const skillRouting = matchSkillsForGoal(cleanGoal, 5);
   const maxSteps = Math.max(2, Math.min(12, Math.floor(Number(opts.maxSteps) || 8)));
   const now = new Date().toISOString();
 
@@ -671,6 +697,7 @@ export async function runAutonomousMission(
     priorMission = existingList.find((m) => m.id === opts.resumeFromMissionId);
   }
 
+  const swarmCheckpoint = await buildHyperSwarmDagPlan(opts.tenantId, cleanGoal).catch(() => null);
   const missionId = priorMission?.id || `jvs_${crypto.randomBytes(6).toString('hex')}`;
   const mission: JarvisMissionRecord = {
     id: missionId,
@@ -678,6 +705,16 @@ export async function runAutonomousMission(
     goal: priorMission?.goal || cleanGoal,
     languageHint: intentInfo.suggestedLanguage,
     totPlanSummary: priorMission?.totPlanSummary || totPlan.selectedSummary,
+    swarmCheckpointId: priorMission?.swarmCheckpointId || swarmCheckpoint?.id,
+    matchedSkills:
+      priorMission?.matchedSkills ||
+      skillRouting.matches.map((m) => ({
+        id: m.skill.id,
+        name: m.skill.name,
+        permissionScope: m.skill.permissionScope,
+        studioTarget: m.skill.studioTarget,
+      })),
+    dryRun: Boolean(opts.dryRun),
     status: 'running',
     maxSteps,
     stepsCompleted: priorMission?.stepsCompleted || 0,
@@ -688,6 +725,10 @@ export async function runAutonomousMission(
     createdAt: priorMission?.createdAt || now,
     updatedAt: now,
   };
+
+  const matchedSkillsBlock = skillRouting.matches
+    .map((m) => `- ${m.skill.id}: ${m.skill.name} [${m.skill.permissionScope}, studio=${m.skill.studioTarget}]`)
+    .join('\n');
 
   const abortController = new AbortController();
   const regKey = missionRegistryKey(opts.tenantId, missionId);
@@ -790,6 +831,7 @@ export async function runAutonomousMission(
         goal: mission.goal,
         normalizedGoalHint: intentInfo.normalized,
         totSummary: mission.totPlanSummary,
+        matchedSkillsBlock,
         crossStudioContext: graphRag.crossStudioBrief,
         episodicTip,
         memories,
@@ -1314,6 +1356,72 @@ Context gathered so far:\n${observations.slice(-3).join('\n\n')}\n\nRequirements
               })
             );
             toolOutput = parallelResults.join('\n');
+            break;
+          }
+
+          case 'execute_super_skill': {
+            const skillId = String(decision.args?.skillId || skillRouting.matches[0]?.skill.id || 'S186').trim();
+            const skillInput = String(decision.args?.inputText || cleanGoal);
+            const runDry = Boolean(opts.dryRun || decision.args?.dryRun);
+            let res = await executeSandboxedSkill({
+              tenantId: opts.tenantId,
+              skillId,
+              inputText: skillInput,
+              dryRun: runDry,
+              approvedExternal: false,
+              geminiClient: opts.geminiClient,
+              byok: opts.byok,
+              plan: opts.plan,
+              groqApiKey: opts.serverKeys.groqApiKey,
+            });
+            if (res.requiresApproval && !runDry) {
+              const approvalDecision = await waitForApproval(
+                step,
+                `Run ${res.skill.id}: ${res.skill.name}`,
+                `Permission scope: ${res.skill.permissionScope}`,
+                JSON.stringify({ skillId: res.skill.id, inputPreview: skillInput.slice(0, 120) }),
+                res.output?.dryRunPreview
+              );
+              checkAborted();
+              if (approvalDecision === 'deny') {
+                step.status = 'denied';
+                toolOutput = `User denied approval for skill ${res.skill.id} (${res.skill.name}).`;
+                break;
+              }
+              res = await executeSandboxedSkill({
+                tenantId: opts.tenantId,
+                skillId,
+                inputText: skillInput,
+                dryRun: false,
+                approvedExternal: true,
+                geminiClient: opts.geminiClient,
+                byok: opts.byok,
+                plan: opts.plan,
+                groqApiKey: opts.serverKeys.groqApiKey,
+              });
+            }
+            toolOutput = `${res.summary}\n${JSON.stringify(res.output || {}).slice(0, 1200)}`;
+            break;
+          }
+
+          case 'run_procedural_macro': {
+            const macroId = String(decision.args?.macroId || '').trim();
+            if (!macroId) {
+              toolOutput = 'No macroId specified.';
+              break;
+            }
+            const macRes = await executeProceduralMacro({
+              tenantId: opts.tenantId,
+              macroId,
+              inputText: String(decision.args?.inputText || cleanGoal),
+              dryRun: Boolean(opts.dryRun),
+              approvedExternal: false,
+              geminiClient: opts.geminiClient,
+              byok: opts.byok,
+              plan: opts.plan,
+              groqApiKey: opts.serverKeys.groqApiKey,
+            });
+            toolOutput = `Executed macro "${macRes.macro.name}" (${macRes.steps.length} step(s)): ${macRes.steps.map((s) => s.summary).join(' | ')}`;
             break;
           }
 

@@ -16,6 +16,9 @@ import { getStructuredPersistenceProvider, logCloudEvent } from './server_cloud_
 import { getTenantByokKeys } from './server_tenant_store.ts';
 import { addJarvisMemoryFact, listJarvisMemory } from './server_jarvis_agent.ts';
 import { listUnifiedLibraryAssets } from './server_library_engine.ts';
+import { scanTextForLeakedSecrets } from './server_super_security.ts';
+import { getSkillById, matchSkillsForGoal } from './server_v2_skills_catalog.ts';
+import { executeSandboxedSkill } from './server_v2_hyper_engine.ts';
 
 const ALLOWED_VOICES = new Set(['Zephyr', 'Fenrir', 'Kore', 'Puck', 'Charon']);
 const MAX_LIVE_SESSION_MS = 15 * 60 * 1000;
@@ -335,6 +338,25 @@ When the user asks to open a studio, save a preference, check saved files, or ex
                       required: ['goal'],
                     },
                   },
+                  {
+                    name: 'invoke_super_skill',
+                    description:
+                      'Runs a specialized read-only or sandboxed capability from the RaOne 200 Super Skills matrix (or matches best skill for a query).',
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {
+                        skillId: {
+                          type: Type.STRING,
+                          description: 'Skill ID such as S017, S042, S054, S125, S161, or empty to auto-match.',
+                        },
+                        query: {
+                          type: Type.STRING,
+                          description: 'Text input or task description for the Super Skill.',
+                        },
+                      },
+                      required: ['query'],
+                    },
+                  },
                 ],
               },
             ],
@@ -474,6 +496,38 @@ When the user asks to open a studio, save a preference, check saved files, or ex
                         } else {
                           outputResult = { ok: false, error: 'Missing mission goal.' };
                         }
+                      } else if (callName === 'invoke_super_skill') {
+                        const query = String(callArgs.query || '').trim();
+                        const requestedId = String(callArgs.skillId || '').trim();
+                        const resolvedSkill =
+                          (requestedId ? getSkillById(requestedId) : undefined) ||
+                          matchSkillsForGoal(query || 'system health', 1).matches[0]?.skill;
+                        if (!resolvedSkill) {
+                          outputResult = { ok: false, error: 'No matching Super Skill found.' };
+                        } else {
+                          const execRes = await executeSandboxedSkill({
+                            tenantId,
+                            skillId: resolvedSkill.id,
+                            inputText: query,
+                            dryRun: resolvedSkill.requiresApproval,
+                            approvedExternal: false,
+                            geminiClient: ai,
+                            byok,
+                          });
+                          sendJson(clientWs, {
+                            type: 'skill_result',
+                            skillId: execRes.skill.id,
+                            skillName: execRes.skill.name,
+                            summary: execRes.summary,
+                            dryRun: execRes.dryRun,
+                          });
+                          outputResult = {
+                            ok: execRes.ok,
+                            skillId: execRes.skill.id,
+                            summary: execRes.summary,
+                            requiresApproval: execRes.requiresApproval,
+                          };
+                        }
                       }
                     } catch (toolErr: any) {
                       outputResult = { ok: false, error: toolErr?.message || 'Tool execution failed' };
@@ -547,6 +601,12 @@ When the user asks to open a studio, save a preference, check saved files, or ex
         return;
       }
 
+      if (msg?.type === 'barge_in') {
+        resetIdleSleepWatchdog();
+        sendJson(clientWs, { type: 'interrupted', source: 'barge_in' });
+        return;
+      }
+
       // Forward authenticated realtime audio / video / text input to Gemini Live
       if (!liveSession) return;
       try {
@@ -567,8 +627,18 @@ When the user asks to open a studio, save a preference, check saved files, or ex
           });
         } else if (msg?.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
           resetIdleSleepWatchdog();
+          const cleanText = msg.text.trim().slice(0, 1000);
+          const secretHits = scanTextForLeakedSecrets(cleanText);
+          if (secretHits.length > 0) {
+            sendJson(clientWs, {
+              type: 'hazard_alert',
+              message: `Proactive Hazard Guard: Detected ${secretHits[0].type} (${secretHits[0].preview}). Avoid pasting live secrets in chat or shared screens.`,
+            });
+          }
+          const urgencyPrefix =
+            msg.urgency === 'urgent' ? '[URGENT CONCISE REPLY PREFERRED] ' : '';
           liveSession.sendRealtimeInput({
-            text: msg.text.trim().slice(0, 1000),
+            text: `${urgencyPrefix}${cleanText}`,
           });
         }
       } catch {

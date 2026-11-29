@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/security_and_contracts.test.ts tests/super_logics.test.ts"
+    "test": "tsx --test tests/security_and_contracts.test.ts tests/super_logics.test.ts tests/v2_hyper_engine.test.ts"
   },
   "dependencies": {
     "@google-cloud/storage": "^9.0.0",

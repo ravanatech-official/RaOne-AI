@@ -24,11 +24,17 @@ import {
   History,
   Send,
   Sparkles,
+  Layers,
+  Search,
+  RotateCcw,
+  AlertTriangle,
+  Terminal,
+  Lock,
 } from 'lucide-react';
 import { useJarvisLive, type JarvisVoiceName } from '../hooks/useJarvisLive.ts';
 import { parseSseBuffer, flushSseBuffer } from '../utils/sseParser.ts';
 
-type JarvisTab = 'live' | 'agent' | 'memory';
+type JarvisTab = 'live' | 'agent' | 'memory' | 'skills';
 
 interface AgentStepView {
   stepNumber: number;
@@ -95,8 +101,66 @@ interface JarvisStatusInfo {
   primaryBrain: string;
   liveModel: string;
   blazeZeroCostMode: boolean;
+  v2HyperReady?: boolean;
+  totalLogics?: number;
+  totalSkills?: number;
   memoryCount: number;
   missionCount: number;
+}
+
+interface V2LogicItem {
+  num: number;
+  id: string;
+  categoryId: string;
+  categoryLabel: string;
+  title: string;
+  summary: string;
+  tier: string;
+  blazeMode: string;
+}
+
+interface V2SkillItem {
+  num: number;
+  id: string;
+  slug: string;
+  packId: string;
+  packLabel: string;
+  name: string;
+  description: string;
+  permissionScope: 'read_only' | 'compute_sandbox' | 'workspace_write' | 'external_network' | 'high_risk_deploy';
+  requiresApproval: boolean;
+  subAgentRole: string;
+  studioTarget: 'chat' | 'code' | 'vision' | 'cinema' | 'music' | 'document' | 'library' | 'plugins' | 'settings';
+  keywords: string[];
+}
+
+interface V2MacroItem {
+  id: string;
+  name: string;
+  description: string;
+  skillIds: string[];
+  createdAt: string;
+}
+
+interface V2SwarmCheckpoint {
+  id: string;
+  goal: string;
+  normalizedGoal: string;
+  detectedSinglish: boolean;
+  confidence: number;
+  criticNotes: string[];
+  nodes: Array<{
+    nodeId: string;
+    wave: number;
+    role: string;
+    skillId: string;
+    skillName: string;
+    permissionScope: string;
+    requiresApproval: boolean;
+    objective: string;
+  }>;
+  status: string;
+  createdAt: string;
 }
 
 export interface JarvisCommandModalProps {
@@ -177,6 +241,31 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
     memoryCount?: number;
   } | null>(null);
 
+  // RaOne v2 Hyper-Engine State (200 Logics, 200 Skills, Swarm Checkpoints & Macros)
+  const [agentDryRun, setAgentDryRun] = useState(false);
+  const [swarmPlanPreview, setSwarmPlanPreview] = useState<V2SwarmCheckpoint | null>(null);
+  const [swarmPlanningLoading, setSwarmPlanningLoading] = useState(false);
+  const [v2Checkpoints, setV2Checkpoints] = useState<V2SwarmCheckpoint[]>([]);
+  const [v2Logics, setV2Logics] = useState<V2LogicItem[]>([]);
+  const [v2Skills, setV2Skills] = useState<V2SkillItem[]>([]);
+  const [v2Macros, setV2Macros] = useState<V2MacroItem[]>([]);
+  const [v2Overview, setV2Overview] = useState<{ totalLogics: number; totalSkills: number } | null>(null);
+  const [skillsSubView, setSkillsSubView] = useState<'skills' | 'logics' | 'macros'>('skills');
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [packFilter, setPackFilter] = useState('');
+  const [selectedSkill, setSelectedSkill] = useState<V2SkillItem | null>(null);
+  const [skillInputText, setSkillInputText] = useState('');
+  const [skillDryRun, setSkillDryRun] = useState(true);
+  const [skillExecLoading, setSkillExecLoading] = useState(false);
+  const [skillExecResult, setSkillExecResult] = useState<any>(null);
+  const [macroName, setMacroName] = useState('');
+  const [macroSkillIdsInput, setMacroSkillIdsInput] = useState('S017, S042, S198');
+  const [macroRunInput, setMacroRunInput] = useState('');
+  const [macroExecResult, setMacroExecResult] = useState<any>(null);
+  const [forgetTopicInput, setForgetTopicInput] = useState('');
+  const [forgetTopicStatus, setForgetTopicStatus] = useState<string | null>(null);
+
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
   const abortFetchRef = useRef<AbortController | null>(null);
 
@@ -185,11 +274,13 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
       const scopeQuery = memoryProjectScope.trim()
         ? `?projectScope=${encodeURIComponent(memoryProjectScope.trim())}`
         : '';
-      const [statusRes, memRes, misRes, dnaRes] = await Promise.all([
+      const [statusRes, memRes, misRes, dnaRes, v2CatRes, v2ChkRes] = await Promise.all([
         fetch('/api/jarvis/status'),
         fetch(`/api/jarvis/memory${scopeQuery}`),
         fetch('/api/jarvis/missions'),
         fetch('/api/super/memory/style-dna'),
+        fetch('/api/super/v2/catalog'),
+        fetch('/api/super/v2/swarm/checkpoints'),
       ]);
       if (statusRes.ok) {
         setStatusInfo(await statusRes.json());
@@ -205,6 +296,20 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
       if (dnaRes.ok) {
         const dna = await dnaRes.json();
         setStyleDna(dna?.dna || dna || null);
+      }
+      if (v2CatRes.ok) {
+        const cat = await v2CatRes.json();
+        if (cat?.overview) setV2Overview(cat.overview);
+        if (Array.isArray(cat?.logics)) setV2Logics(cat.logics);
+        if (Array.isArray(cat?.skills)) {
+          setV2Skills(cat.skills);
+          setSelectedSkill((prev) => prev || cat.skills[0] || null);
+        }
+        if (Array.isArray(cat?.macros)) setV2Macros(cat.macros);
+      }
+      if (v2ChkRes.ok) {
+        const chk = await v2ChkRes.json();
+        if (Array.isArray(chk?.checkpoints)) setV2Checkpoints(chk.checkpoints);
       }
     } catch {
       // ignore transient offline read error
@@ -246,6 +351,7 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
                   goal: cleanGoal,
                   maxSteps,
                   projectScope: memoryProjectScope.trim() || undefined,
+                  dryRun: agentDryRun,
                 }
           ),
           signal: controller.signal,
@@ -323,7 +429,7 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
         loadStatusAndLists();
       }
     },
-    [goalInput, maxSteps, missionRunning, onNavigateWorkspace, loadStatusAndLists]
+    [goalInput, maxSteps, missionRunning, agentDryRun, memoryProjectScope, onNavigateWorkspace, loadStatusAndLists]
   );
 
   const live = useJarvisLive({
@@ -454,6 +560,117 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
     loadStatusAndLists();
   };
 
+  const handlePreviewSwarmDag = async () => {
+    const clean = goalInput.trim();
+    if (!clean) return;
+    setSwarmPlanningLoading(true);
+    try {
+      const res = await fetch('/api/super/v2/swarm/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goal: clean }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setSwarmPlanPreview(data?.checkpoint || null);
+        loadStatusAndLists();
+      }
+    } finally {
+      setSwarmPlanningLoading(false);
+    }
+  };
+
+  const handleRollbackCheckpoint = async (checkpointId: string) => {
+    const res = await fetch('/api/super/v2/swarm/rollback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ checkpointId }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.checkpoint) {
+        setSwarmPlanPreview(data.checkpoint);
+        setGoalInput(data.checkpoint.goal || '');
+      }
+      loadStatusAndLists();
+    }
+  };
+
+  const handleExecuteSkill = async (approvedExternal = false) => {
+    if (!selectedSkill) return;
+    setSkillExecLoading(true);
+    try {
+      const res = await fetch('/api/super/v2/skills/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          skillId: selectedSkill.id,
+          inputText: skillInputText,
+          dryRun: approvedExternal ? false : skillDryRun,
+          approvedExternal,
+        }),
+      });
+      const data = await res.json();
+      setSkillExecResult(data);
+    } catch (err: any) {
+      setSkillExecResult({ ok: false, summary: err?.message || 'Execution failed.' });
+    } finally {
+      setSkillExecLoading(false);
+    }
+  };
+
+  const handleSaveMacro = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const skillIds = macroSkillIdsInput
+      .split(/[\s,]+/)
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    if (!macroName.trim() || skillIds.length === 0) return;
+    const res = await fetch('/api/super/v2/macros', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: macroName.trim(), skillIds }),
+    });
+    if (res.ok) {
+      setMacroName('');
+      loadStatusAndLists();
+    }
+  };
+
+  const handleRunMacro = async (macroId: string, dryRunMode: boolean) => {
+    const res = await fetch(`/api/super/v2/macros/${encodeURIComponent(macroId)}/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ inputText: macroRunInput, dryRun: dryRunMode }),
+    });
+    if (res.ok) {
+      setMacroExecResult(await res.json());
+    }
+  };
+
+  const handleDeleteMacro = async (macroId: string) => {
+    await fetch(`/api/super/v2/macros/${encodeURIComponent(macroId)}`, { method: 'DELETE' });
+    loadStatusAndLists();
+  };
+
+  const handleForgetByTopic = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (forgetTopicInput.trim().length < 2) return;
+    const res = await fetch('/api/super/v2/memory/forget', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ topic: forgetTopicInput.trim() }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      setForgetTopicStatus(`Erased ${data.removedCount || 0} matching memory item(s).`);
+      setForgetTopicInput('');
+      loadStatusAndLists();
+    } else {
+      setForgetTopicStatus(data?.error || 'Could not erase memory items.');
+    }
+  };
+
   const orbScale = 1 + Math.min(0.18, (live.audioLevel / 100) * 0.18);
 
   return (
@@ -474,16 +691,19 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
                 <span>{statusInfo?.primaryBrain || 'Multi-Provider Core'}</span>
                 <span aria-hidden="true">·</span>
-                <span>Zero-Cost Blaze Mode</span>
+                <span className="tabular-nums">
+                  {v2Overview?.totalLogics || statusInfo?.totalLogics || 200} Logics ·{' '}
+                  {v2Overview?.totalSkills || statusInfo?.totalSkills || 200} Skills
+                </span>
                 <span aria-hidden="true">·</span>
-                <span>{memories.length} Saved Memories</span>
+                <span>Zero-Cost Blaze Mode</span>
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
             {/* Segmented Mode Tabs */}
-            <div className="flex items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800">
+            <div className="flex items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800 flex-wrap">
               <button
                 type="button"
                 onClick={() => setActiveTab('live')}
@@ -505,6 +725,18 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
                 }`}
               >
                 Autonomous Agent
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('skills')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors min-h-[36px] flex items-center gap-1.5 ${
+                  activeTab === 'skills'
+                    ? 'bg-emerald-400 text-slate-950 font-semibold'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Skills &amp; Logics</span>
               </button>
               <button
                 type="button"
@@ -675,6 +907,17 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
                     <span>{live.isScreenShareActive ? 'Sharing' : 'Screen'}</span>
                   </button>
                 </div>
+
+                {live.connectionState === 'live' && (
+                  <button
+                    type="button"
+                    onClick={live.triggerBargeIn}
+                    className="w-full py-2 px-3 rounded-xl border border-amber-500/40 bg-amber-950/30 hover:bg-amber-950/50 text-amber-200 text-xs font-medium flex items-center justify-center gap-1.5"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>Interrupt / Barge-In Now</span>
+                  </button>
+                )}
 
                 {/* HUD Status Telemetry Strip (Logics 01, 02, 03, 08, 10) */}
                 <div className="w-full flex flex-wrap items-center justify-between gap-1.5 text-[11px] bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
@@ -857,6 +1100,22 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
                   </div>
                 )}
 
+                {live.hazardAlert && (
+                  <div className="p-3.5 rounded-xl bg-rose-950/40 border border-rose-500/50 text-xs text-rose-200 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>{live.hazardAlert}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={live.clearHazardAlert}
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 text-slate-200 text-[11px] shrink-0"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+
                 {live.liveError && (
                   <div className="p-3.5 rounded-xl bg-amber-950/30 border border-amber-500/40 text-xs text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <span>{live.liveError}</span>
@@ -1003,7 +1262,7 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-amber-400 resize-none"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-xs text-slate-300">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
                     <span>Max Steps Budget:</span>
                     <select
                       value={maxSteps}
@@ -1015,9 +1274,27 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
                       <option value={8}>8 Steps (Balanced)</option>
                       <option value={12}>12 Steps (Deep Multi-Studio)</option>
                     </select>
+                    <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={agentDryRun}
+                        onChange={(e) => setAgentDryRun(e.target.checked)}
+                        disabled={missionRunning}
+                        className="rounded border-slate-700 bg-slate-900 text-emerald-400"
+                      />
+                      <span>Dry-Run Safe Mode</span>
+                    </label>
                   </div>
 
                   <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePreviewSwarmDag}
+                      disabled={!goalInput.trim() || swarmPlanningLoading || missionRunning}
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-medium min-h-[40px]"
+                    >
+                      {swarmPlanningLoading ? 'Planning...' : 'Preview Swarm DAG'}
+                    </button>
                     {missionRunning ? (
                       <button
                         type="button"
@@ -1034,12 +1311,78 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
                         className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 text-xs font-semibold flex items-center gap-2 min-h-[40px]"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Launch Agent</span>
+                        <span>{agentDryRun ? 'Simulate Mission' : 'Launch Agent'}</span>
                       </button>
                     )}
                   </div>
                 </div>
               </form>
+
+              {/* Hierarchical 3-Wave Swarm DAG Preview + Time-Travel Rollback Checkpoints */}
+              {(swarmPlanPreview || v2Checkpoints.length > 0) && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                  {swarmPlanPreview && (
+                    <div className="lg:col-span-7 p-4 rounded-2xl bg-[#101726] border border-slate-800 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-white">
+                          Swarm DAG Decomposition ({swarmPlanPreview.nodes.length} Nodes · 3 Waves)
+                        </span>
+                        <span className="text-[11px] font-mono text-emerald-300 tabular-nums">
+                          {Math.round(swarmPlanPreview.confidence * 100)}% match
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {[1, 2, 3].map((waveNum) => (
+                          <div key={waveNum} className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
+                            <div className="text-[11px] font-semibold text-sky-300">
+                              Wave {waveNum} {waveNum === 1 ? '(Plan)' : waveNum === 2 ? '(Parallel Workers)' : '(QA Critic)'}
+                            </div>
+                            {swarmPlanPreview.nodes
+                              .filter((n) => n.wave === waveNum)
+                              .map((n) => (
+                                <div key={n.nodeId} className="text-[11px] text-slate-300 leading-snug">
+                                  <span className="font-mono text-amber-300">{n.skillId}</span> · {n.skillName}
+                                </div>
+                              ))}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {v2Checkpoints.length > 0 && (
+                    <div className={`${swarmPlanPreview ? 'lg:col-span-5' : 'lg:col-span-12'} p-4 rounded-2xl bg-[#101726] border border-slate-800 space-y-2.5`}>
+                      <div className="text-xs font-semibold text-white flex items-center justify-between">
+                        <span>Time-Travel Checkpoints</span>
+                        <span className="text-[11px] text-slate-400 tabular-nums">{v2Checkpoints.length}</span>
+                      </div>
+                      <div className="space-y-1.5 max-h-36 overflow-y-auto chat-scroll-area">
+                        {v2Checkpoints.slice(0, 6).map((chk) => (
+                          <div
+                            key={chk.id}
+                            className="p-2 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-slate-200 truncate">{chk.goal}</div>
+                              <div className="text-slate-500 font-mono">
+                                {chk.id} · {chk.status}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRollbackCheckpoint(chk.id)}
+                              className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 font-medium flex items-center gap-1 shrink-0"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Rollback</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Human-in-the-Loop Approval Guard + Dry-Run Diff Preview + Allow Always (Logics 18 & 19) */}
               {pendingApproval && (
@@ -1363,6 +1706,34 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
                   )}
                 </div>
 
+                {/* Logic 055: One-Click Forget by Topic */}
+                <form
+                  onSubmit={handleForgetByTopic}
+                  className="p-3 rounded-xl bg-[#101726] border border-slate-800 space-y-2"
+                >
+                  <div className="text-[11px] font-semibold text-slate-300">
+                    Privacy Eraser (Forget by Topic)
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={forgetTopicInput}
+                      onChange={(e) => setForgetTopicInput(e.target.value)}
+                      placeholder="Keyword or project name..."
+                      className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-xs text-rose-200 font-medium"
+                    >
+                      Forget Topic
+                    </button>
+                  </div>
+                  {forgetTopicStatus && (
+                    <div className="text-[11px] text-amber-300">{forgetTopicStatus}</div>
+                  )}
+                </form>
+
                 <div className="space-y-2 max-h-64 overflow-y-auto chat-scroll-area">
                   {memories.length === 0 ? (
                     <div className="p-4 rounded-xl bg-[#101726] border border-slate-800 text-xs text-slate-400">
@@ -1465,6 +1836,400 @@ export const JarvisCommandModal: React.FC<JarvisCommandModalProps> = ({
                   )}
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* ================= TAB 4: 200 SUPER LOGICS + 200 SUPER SKILLS + MACROS ================= */}
+          {activeTab === 'skills' && (
+            <div className="space-y-5">
+              {/* Header Bar: Sub-view Switch + Filter Controls */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setSkillsSubView('skills')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium tabular-nums ${
+                      skillsSubView === 'skills'
+                        ? 'bg-emerald-400 text-slate-950 font-semibold'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Super Skills ({v2Skills.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSkillsSubView('logics')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium tabular-nums ${
+                      skillsSubView === 'logics'
+                        ? 'bg-sky-400 text-slate-950 font-semibold'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Super Logics ({v2Logics.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSkillsSubView('macros')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium tabular-nums ${
+                      skillsSubView === 'macros'
+                        ? 'bg-amber-400 text-slate-950 font-semibold'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Skill Macros ({v2Macros.length})
+                  </button>
+                </div>
+
+                {skillsSubView !== 'macros' && (
+                  <div className="flex flex-wrap items-center gap-2 flex-1 sm:max-w-md">
+                    <div className="relative flex-1 min-w-[180px]">
+                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={catalogSearch}
+                        onChange={(e) => setCatalogSearch(e.target.value)}
+                        placeholder={
+                          skillsSubView === 'skills'
+                            ? 'Search skills (e.g. S017, SQL, Sinhala, audit)...'
+                            : 'Search logics (e.g. L001, Blaze, Swarm, Zero-Trust)...'
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-400"
+                      />
+                    </div>
+                    {skillsSubView === 'skills' ? (
+                      <select
+                        value={packFilter}
+                        onChange={(e) => setPackFilter(e.target.value)}
+                        className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                      >
+                        <option value="">All 10 Packs</option>
+                        {Array.from(new Map(v2Skills.map((s) => [s.packId, s.packLabel])).entries()).map(
+                          ([id, label]) => (
+                            <option key={id} value={id}>
+                              {label}
+                            </option>
+                          )
+                        )}
+                      </select>
+                    ) : (
+                      <select
+                        value={categoryFilter}
+                        onChange={(e) => setCategoryFilter(e.target.value)}
+                        className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                      >
+                        <option value="">All 10 Categories</option>
+                        {Array.from(new Map(v2Logics.map((l) => [l.categoryId, l.categoryLabel])).entries()).map(
+                          ([id, label]) => (
+                            <option key={id} value={id}>
+                              {label}
+                            </option>
+                          )
+                        )}
+                      </select>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {skillsSubView === 'skills' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                  {/* Left: Filterable 200 Super Skills Grid */}
+                  <div className="lg:col-span-6 space-y-2 max-h-[500px] overflow-y-auto chat-scroll-area pr-1">
+                    {v2Skills
+                      .filter((s) => {
+                        if (packFilter && s.packId !== packFilter) return false;
+                        const q = catalogSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          s.id.toLowerCase().includes(q) ||
+                          s.name.toLowerCase().includes(q) ||
+                          s.description.toLowerCase().includes(q) ||
+                          s.keywords.some((k) => k.toLowerCase().includes(q))
+                        );
+                      })
+                      .map((skill) => {
+                        const isSel = selectedSkill?.id === skill.id;
+                        return (
+                          <button
+                            key={skill.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedSkill(skill);
+                              setSkillExecResult(null);
+                            }}
+                            className={`w-full text-left p-3 rounded-xl border transition-colors ${
+                              isSel
+                                ? 'bg-emerald-950/35 border-emerald-400/60'
+                                : 'bg-[#101726] border-slate-800 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-white truncate">
+                                <span className="font-mono text-emerald-300 mr-1.5">{skill.id}</span>
+                                {skill.name}
+                              </span>
+                              <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                                {skill.permissionScope}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-1 line-clamp-2">
+                              {skill.description}
+                            </div>
+                          </button>
+                        );
+                      })}
+                  </div>
+
+                  {/* Right: Sandboxed Skill Execution Workbench */}
+                  <div className="lg:col-span-6 p-4 rounded-2xl bg-[#101726] border border-slate-800 space-y-3.5">
+                    {selectedSkill ? (
+                      <>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-semibold text-white">
+                              <span className="font-mono text-emerald-300 mr-1.5">{selectedSkill.id}</span>
+                              {selectedSkill.name}
+                            </span>
+                            {selectedSkill.requiresApproval && (
+                              <span className="px-2 py-0.5 rounded bg-amber-950/60 border border-amber-500/40 text-[10px] font-medium text-amber-200 flex items-center gap-1 shrink-0">
+                                <Lock className="w-3 h-3" />
+                                <span>Approval Gate</span>
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-300 leading-relaxed">
+                            {selectedSkill.description}
+                          </p>
+                          <div className="text-[11px] text-slate-400">
+                            Pack: {selectedSkill.packLabel} · Role: {selectedSkill.subAgentRole} · Studio: {selectedSkill.studioTarget}
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <label className="block text-[11px] font-medium text-slate-300">
+                            Input / Prompt / Code / Formula
+                          </label>
+                          <textarea
+                            rows={3}
+                            value={skillInputText}
+                            onChange={(e) => setSkillInputText(e.target.value)}
+                            placeholder="Paste code snippet, contract clause, CSV sample, or natural Sinhala/Singlish/English prompt..."
+                            className="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 resize-none"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={skillDryRun}
+                              onChange={(e) => setSkillDryRun(e.target.checked)}
+                              className="rounded border-slate-700 bg-slate-900 text-emerald-400"
+                            />
+                            <span>Dry-Run Safe Simulation</span>
+                          </label>
+
+                          <div className="flex items-center gap-2">
+                            {selectedSkill.studioTarget !== 'chat' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onClose();
+                                  onNavigateWorkspace(selectedSkill.studioTarget as any);
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
+                              >
+                                Open {selectedSkill.studioTarget}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={skillExecLoading}
+                              onClick={() => handleExecuteSkill(false)}
+                              className="px-4 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                            >
+                              <Terminal className="w-3.5 h-3.5" />
+                              <span>{skillExecLoading ? 'Running...' : skillDryRun ? 'Simulate Skill' : 'Run Skill'}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {skillExecResult && (
+                          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className={skillExecResult.ok ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>
+                                {skillExecResult.summary}
+                              </span>
+                              {typeof skillExecResult.durationMs === 'number' && (
+                                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                                  {skillExecResult.durationMs}ms
+                                </span>
+                              )}
+                            </div>
+
+                            {skillExecResult.requiresApproval && (
+                              <div className="flex items-center justify-between gap-2 pt-1">
+                                <span className="text-[11px] text-amber-200">
+                                  Confirm external/high-risk permission to run live:
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleExecuteSkill(true)}
+                                  className="px-3 py-1 rounded-lg bg-amber-400 text-slate-950 text-xs font-semibold shrink-0"
+                                >
+                                  Approve &amp; Run Live
+                                </button>
+                              </div>
+                            )}
+
+                            {skillExecResult.output && (
+                              <pre className="text-[11px] font-mono text-slate-300 bg-black/40 p-2.5 rounded-lg overflow-x-auto max-h-48 chat-scroll-area">
+                                {JSON.stringify(skillExecResult.output, null, 2)}
+                              </pre>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="text-xs text-slate-400">Select a Super Skill to inspect or run.</div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {skillsSubView === 'logics' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[500px] overflow-y-auto chat-scroll-area pr-1">
+                  {v2Logics
+                    .filter((l) => {
+                      if (categoryFilter && l.categoryId !== categoryFilter) return false;
+                      const q = catalogSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        l.id.toLowerCase().includes(q) ||
+                        l.title.toLowerCase().includes(q) ||
+                        l.summary.toLowerCase().includes(q)
+                      );
+                    })
+                    .map((logic) => (
+                      <div
+                        key={logic.id}
+                        className="p-3.5 rounded-xl bg-[#101726] border border-slate-800 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-white">
+                            <span className="font-mono text-sky-300 mr-1.5">{logic.id}</span>
+                            {logic.title}
+                          </span>
+                          <span className="text-[10px] font-mono text-emerald-300 shrink-0">
+                            {logic.blazeMode}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 leading-snug">{logic.summary}</div>
+                        <div className="text-[10px] text-slate-500">{logic.categoryLabel}</div>
+                      </div>
+                    ))}
+                </div>
+              )}
+
+              {skillsSubView === 'macros' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                  <form
+                    onSubmit={handleSaveMacro}
+                    className="lg:col-span-5 p-4 rounded-2xl bg-[#101726] border border-slate-800 space-y-3"
+                  >
+                    <div className="text-xs font-semibold text-white">
+                      Create Procedural Skill Macro
+                    </div>
+                    <input
+                      type="text"
+                      value={macroName}
+                      onChange={(e) => setMacroName(e.target.value)}
+                      placeholder="Macro name (e.g. Full Code Audit + Deploy Prep)"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                    />
+                    <input
+                      type="text"
+                      value={macroSkillIdsInput}
+                      onChange={(e) => setMacroSkillIdsInput(e.target.value)}
+                      placeholder="Comma-separated Skill IDs (e.g. S017, S042, S198)"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
+                    />
+                    <input
+                      type="text"
+                      value={macroRunInput}
+                      onChange={(e) => setMacroRunInput(e.target.value)}
+                      placeholder="Optional default input text for macro run..."
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Save Skill Macro</span>
+                    </button>
+                  </form>
+
+                  <div className="lg:col-span-7 space-y-3">
+                    {v2Macros.length === 0 ? (
+                      <div className="p-4 rounded-xl bg-[#101726] border border-slate-800 text-xs text-slate-400">
+                        No saved macros yet. Chain up to 6 Super Skills on the left to build a repeatable workflow.
+                      </div>
+                    ) : (
+                      v2Macros.map((mac) => (
+                        <div
+                          key={mac.id}
+                          className="p-3.5 rounded-xl bg-[#101726] border border-slate-800 flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-white">{mac.name}</div>
+                            <div className="text-[11px] font-mono text-amber-300 mt-0.5">
+                              {mac.skillIds.join(' → ')}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleRunMacro(mac.id, true)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200"
+                            >
+                              Simulate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRunMacro(mac.id, false)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-[11px] text-slate-950 font-semibold"
+                            >
+                              Run
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteMacro(mac.id)}
+                              aria-label="Delete macro"
+                              className="p-1.5 text-slate-400 hover:text-rose-400"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+
+                    {macroExecResult && (
+                      <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
+                        <div className="text-xs font-semibold text-emerald-300">
+                          Macro Output: {macroExecResult.macro?.name}
+                        </div>
+                        {(macroExecResult.steps || []).map((st: any, idx: number) => (
+                          <div key={idx} className="text-[11px] text-slate-300">
+                            • [{st.skill?.id}] {st.summary}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

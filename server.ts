@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
@@ -9984,6 +9985,9 @@ app.get('/api/jarvis/status', async (req, res) => {
         : 'none',
       liveModel: 'gemini-3.8-live',
       blazeZeroCostMode: true,
+      v2HyperReady: true,
+      totalLogics: 200,
+      totalSkills: 200,
       memoryCount: memories.length,
       missionCount: missions.length,
       activeMissions: getActiveMissionCountForTenant(tenantId),
@@ -10138,6 +10142,7 @@ app.post('/api/jarvis/agent/run', apiHeavyAiLimiter, async (req, res) => {
       goal,
       maxSteps: Number(req.body?.maxSteps) || 8,
       projectScope: typeof req.body?.projectScope === 'string' ? req.body.projectScope : undefined,
+      dryRun: Boolean(req.body?.dryRun),
       plan: effectivePlan.plan,
       geminiClient,
       byok,
@@ -10232,13 +10237,14 @@ app.post('/api/jarvis/agent/resume', apiHeavyAiLimiter, async (req, res) => {
   }
 });
 
-// Mount Super-Grade Logics Router (100 Logics Hub)
+// Mount Super-Grade Logics Router (200 Logics + 200 Skills Hub)
 app.use(
   '/api/super',
   createSuperRouter({
     geminiApiKey: apiKey,
     groqApiKey: GROQ_API_KEY,
     getReqTenant,
+    getTenantGeminiClient,
   })
 );
 
@@ -10314,12 +10320,13 @@ async function startServer() {
     });
   });
 
+  const server = http.createServer(app);
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: { server } },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -10349,7 +10356,7 @@ async function startServer() {
     logCloudEvent('info', 'persistence_initialized', { mode: cloudCfg.mode });
   }
 
-  const server = app.listen(Number(port), '0.0.0.0', () => {
+  server.listen(Number(port), '0.0.0.0', () => {
     console.log(`RaOne AI server listening on http://0.0.0.0:${port} (storage=${cloudCfg.mode})`);
   });
 

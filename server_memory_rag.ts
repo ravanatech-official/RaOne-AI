@@ -11,6 +11,18 @@ import { redactSensitivePii } from './server_super_security.ts';
 
 export type MemoryCategory = 'preference' | 'project' | 'workflow' | 'identity';
 
+const memoryVersionEpochs = new Map<string, number>();
+
+export function getTenantMemoryVersion(tenantId: string): number {
+  return memoryVersionEpochs.get(tenantId) || 0;
+}
+
+export function bumpTenantMemoryVersion(tenantId: string): number {
+  const next = (memoryVersionEpochs.get(tenantId) || 0) + 1;
+  memoryVersionEpochs.set(tenantId, next);
+  return next;
+}
+
 export interface SuperMemoryItem {
   id: string;
   fact: string;

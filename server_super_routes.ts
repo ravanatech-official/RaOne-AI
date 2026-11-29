@@ -57,15 +57,50 @@ import { getActiveLocalEndpointConfig } from './server_local_llm.ts';
 import { listUnifiedLibraryAssets } from './server_library_engine.ts';
 import { generateTruePdfBuffer } from './server_exports.ts';
 import { saveTenantDocAssetBuffer } from './server_document_engine.ts';
+import { GoogleGenAI } from '@google/genai';
+import {
+  SUPER_LOGICS_200,
+  SUPER_SKILLS_200,
+  matchSkillsForGoal,
+} from './server_v2_skills_catalog.ts';
+import {
+  buildHyperSwarmDagPlan,
+  deleteProceduralMacro,
+  executeProceduralMacro,
+  executeSandboxedSkill,
+  forgetMemoriesByTopic,
+  getHyperEngineOverview,
+  listProceduralMacros,
+  listSwarmCheckpoints,
+  rollbackSwarmToCheckpoint,
+  saveProceduralMacro,
+} from './server_v2_hyper_engine.ts';
+import type { ByokKeyMap } from './server_tenant_store.ts';
 
 export interface SuperRouterDeps {
   geminiApiKey: string;
   groqApiKey: string;
   getReqTenant: (req: Request) => string;
+  getTenantGeminiClient?: (req: Request) => Promise<{ client: GoogleGenAI | null; byok: ByokKeyMap }>;
 }
 
 export function createSuperRouter(deps: SuperRouterDeps): express.Router {
   const router = express.Router();
+
+  const resolveLlmContext = async (req: Request, tenantId: string) => {
+    if (deps.getTenantGeminiClient) {
+      return deps.getTenantGeminiClient(req);
+    }
+    const byok = await getTenantByokKeys(tenantId).catch(() => ({} as ByokKeyMap));
+    const effectiveGeminiKey = byok?.geminiApiKey || deps.geminiApiKey;
+    const client = effectiveGeminiKey
+      ? new GoogleGenAI({
+          apiKey: effectiveGeminiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        })
+      : null;
+    return { client, byok: byok || {} };
+  };
 
   // =========================================================================
   // Logic 100: Live Self-Check Diagnostics & Auto-Recovery Summary
@@ -118,6 +153,12 @@ export function createSuperRouter(deps: SuperRouterDeps): express.Router {
           label: 'Auth & Tenant Boundary Policy',
           ok: true,
           detail: isFirebaseAuthRequired() ? 'Strict Verified Auth Required' : 'Open Workspace + Demo Sandbox',
+        },
+        {
+          id: 'v2_hyper_engine',
+          label: 'RaOne v2 Logics & Skills Matrix',
+          ok: SUPER_LOGICS_200.length === 200 && SUPER_SKILLS_200.length === 200,
+          detail: `${SUPER_LOGICS_200.length} Super Logics + ${SUPER_SKILLS_200.length} Super Skills Active (VM Sandbox & Swarm DAG Ready)`,
         },
       ];
 
@@ -587,6 +628,196 @@ ${cleanLines.map((l) => `- ${l}`).join('\n')}
       return res.json({ room: publicRoom });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Failed to post room comment.' });
+    }
+  });
+
+  // =========================================================================
+  // RaOne v2 Hyper-Engine: 200 Super Logics, 200 Super Skills, Swarm DAG & Macros
+  // =========================================================================
+  router.get('/v2/catalog', async (req: Request, res: Response) => {
+    try {
+      const tenantId = deps.getReqTenant(req);
+      const q = String(req.query?.q || '').trim().toLowerCase();
+      const categoryFilter = String(req.query?.category || '').trim();
+      const packFilter = String(req.query?.pack || '').trim();
+
+      const logics = SUPER_LOGICS_200.filter((l) => {
+        if (categoryFilter && l.categoryId !== categoryFilter) return false;
+        if (
+          q &&
+          !l.title.toLowerCase().includes(q) &&
+          !l.summary.toLowerCase().includes(q) &&
+          !l.id.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      const skills = SUPER_SKILLS_200.filter((s) => {
+        if (packFilter && s.packId !== packFilter) return false;
+        if (
+          q &&
+          !s.name.toLowerCase().includes(q) &&
+          !s.description.toLowerCase().includes(q) &&
+          !s.id.toLowerCase().includes(q) &&
+          !s.keywords.some((k) => k.toLowerCase().includes(q))
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      const [overview, macros] = await Promise.all([
+        getHyperEngineOverview(tenantId),
+        listProceduralMacros(tenantId).catch(() => []),
+      ]);
+
+      return res.json({ overview, logics, skills, macros });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load v2 catalog.' });
+    }
+  });
+
+  router.post('/v2/match-skills', (req: Request, res: Response) => {
+    const goal = String(req.body?.goal || '').trim();
+    const limit = Math.max(1, Math.min(20, Number(req.body?.limit) || 6));
+    if (!goal) {
+      return res.status(400).json({ error: 'Goal string is required to match skills.' });
+    }
+    return res.json(matchSkillsForGoal(goal, limit));
+  });
+
+  router.post('/v2/skills/execute', async (req: Request, res: Response) => {
+    try {
+      const tenantId = deps.getReqTenant(req);
+      const skillId = String(req.body?.skillId || '').trim();
+      if (!skillId) {
+        return res.status(400).json({ error: 'skillId (e.g. S017) is required.' });
+      }
+      const { client, byok } = await resolveLlmContext(req, tenantId);
+      const result = await executeSandboxedSkill({
+        tenantId,
+        actorUid: req.actor?.uid || 'workspace_user',
+        skillId,
+        inputText: req.body?.inputText !== undefined ? String(req.body.inputText) : undefined,
+        params: req.body?.params && typeof req.body.params === 'object' ? req.body.params : undefined,
+        dryRun: Boolean(req.body?.dryRun),
+        approvedExternal: Boolean(req.body?.approvedExternal),
+        geminiClient: client,
+        byok,
+        groqApiKey: deps.groqApiKey,
+      });
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Skill execution failed.' });
+    }
+  });
+
+  router.post('/v2/swarm/plan', async (req: Request, res: Response) => {
+    try {
+      const tenantId = deps.getReqTenant(req);
+      const goal = String(req.body?.goal || '').trim();
+      if (!goal) {
+        return res.status(400).json({ error: 'Mission goal is required for Swarm DAG planning.' });
+      }
+      const checkpoint = await buildHyperSwarmDagPlan(tenantId, goal);
+      return res.json({ checkpoint });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Swarm DAG planning failed.' });
+    }
+  });
+
+  router.get('/v2/swarm/checkpoints', async (req: Request, res: Response) => {
+    try {
+      const tenantId = deps.getReqTenant(req);
+      const checkpoints = await listSwarmCheckpoints(tenantId);
+      return res.json({ checkpoints });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load swarm checkpoints.' });
+    }
+  });
+
+  router.post('/v2/swarm/rollback', async (req: Request, res: Response) => {
+    try {
+      const tenantId = deps.getReqTenant(req);
+      const checkpointId = String(req.body?.checkpointId || '').trim();
+      if (!checkpointId) {
+        return res.status(400).json({ error: 'checkpointId is required for time-travel rollback.' });
+      }
+      const restored = await rollbackSwarmToCheckpoint(tenantId, checkpointId);
+      if (!restored) {
+        return res.status(404).json({ error: 'Swarm checkpoint not found.' });
+      }
+      return res.json({ ok: true, checkpoint: restored });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Swarm checkpoint rollback failed.' });
+    }
+  });
+
+  router.get('/v2/macros', async (req: Request, res: Response) => {
+    try {
+      const tenantId = deps.getReqTenant(req);
+      const macros = await listProceduralMacros(tenantId);
+      return res.json({ macros });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to read procedural macros.' });
+    }
+  });
+
+  router.post('/v2/macros', async (req: Request, res: Response) => {
+    try {
+      const tenantId = deps.getReqTenant(req);
+      const macro = await saveProceduralMacro(tenantId, {
+        name: String(req.body?.name || ''),
+        description: req.body?.description ? String(req.body.description) : undefined,
+        skillIds: Array.isArray(req.body?.skillIds) ? req.body.skillIds : [],
+      });
+      return res.json({ macro });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to save procedural macro.' });
+    }
+  });
+
+  router.delete('/v2/macros/:id', async (req: Request, res: Response) => {
+    try {
+      const tenantId = deps.getReqTenant(req);
+      const deleted = await deleteProceduralMacro(tenantId, String(req.params.id || ''));
+      return res.json({ success: deleted });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to delete macro.' });
+    }
+  });
+
+  router.post('/v2/macros/:id/run', async (req: Request, res: Response) => {
+    try {
+      const tenantId = deps.getReqTenant(req);
+      const { client, byok } = await resolveLlmContext(req, tenantId);
+      const result = await executeProceduralMacro({
+        tenantId,
+        actorUid: req.actor?.uid || 'workspace_user',
+        macroId: String(req.params.id || ''),
+        inputText: req.body?.inputText !== undefined ? String(req.body.inputText) : undefined,
+        dryRun: Boolean(req.body?.dryRun),
+        approvedExternal: Boolean(req.body?.approvedExternal),
+        geminiClient: client,
+        byok,
+        groqApiKey: deps.groqApiKey,
+      });
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to execute procedural macro.' });
+    }
+  });
+
+  router.delete('/v2/memory/forget', async (req: Request, res: Response) => {
+    try {
+      const tenantId = deps.getReqTenant(req);
+      const topic = String(req.body?.topic || req.query?.topic || '').trim();
+      const result = await forgetMemoriesByTopic(tenantId, topic);
+      return res.json({ ok: true, ...result });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to erase memories by topic.' });
     }
   });
 
