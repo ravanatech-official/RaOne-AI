@@ -1012,18 +1012,14 @@ test('Authentication middleware enforces Firebase JWTs, derives authoritative te
   }
 });
 
-test('Firebase Hosting rewrite, relative /api routing, and .env.example follow Cloud-Native Architecture B', async () => {
+test('Firebase Hosting is zero-cost SPA-only (no Cloud Run rewrites), relative /api routing, and .env.example documents zero-cost mode', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');
 
   const firebaseJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'firebase.json'), 'utf-8'));
   const rewrites: any[] = firebaseJson?.hosting?.rewrites || [];
-  assert.ok(rewrites.length >= 2, 'Expected both API rewrite and SPA fallback rewrite');
-  assert.equal(rewrites[0].source, '/api/**');
-  assert.equal(rewrites[0].run?.serviceId, 'raone-ai-backend');
-  assert.equal(rewrites[0].run?.region, 'asia-southeast1');
-  assert.equal(rewrites[rewrites.length - 1].source, '**');
-  assert.equal(rewrites[rewrites.length - 1].destination, '/index.html');
+  assert.deepEqual(rewrites, [{ source: '**', destination: '/index.html' }]);
+  assert.equal(JSON.stringify(firebaseJson).includes('"run"'), false);
 
   const apiTs = fs.readFileSync(path.join(process.cwd(), 'src', 'utils', 'api.ts'), 'utf-8');
   assert.equal(apiTs.includes('.run.app'), false, 'src/utils/api.ts must not hardcode temporary Cloud Run URLs');
@@ -1039,6 +1035,7 @@ test('Firebase Hosting rewrite, relative /api routing, and .env.example follow C
     'TENANT_ENCRYPTION_SECRET=',
     'COMET_API_BASE_URL=',
     'VITE_API_BASE_URL=',
+    'VITE_BACKEND_MODE=zero-cost',
   ]) {
     assert.ok(envExample.includes(requiredKey), `.env.example missing ${requiredKey}`);
   }
@@ -1266,16 +1263,14 @@ test('Zero-cost free-tier routing, raw-body webhook downgrades, public Firebase 
     eventName: 'plan_activated',
   });
 
-  // 4. Public backend pages rewritten cleanly through Firebase Hosting before SPA fallback
+  // 4. Zero-cost hosting (2026-12-19): no Cloud Run rewrites at all — only
+  // the SPA fallback. /api/* is answered client-side (BYOK / typed
+  // unavailable), never by a paid backend.
   const firebaseJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'firebase.json'), 'utf-8'));
   const rewrites: Array<{ source: string; run?: { serviceId: string; region: string }; destination?: string }> =
     firebaseJson?.hosting?.rewrites || [];
-  const sources = rewrites.map((r) => r.source);
-  for (const requiredSource of ['/api/**', '/published/**', '/vision/shared/**', '/privacy-policy', '/terms-of-service']) {
-    const idx = sources.indexOf(requiredSource);
-    assert.ok(idx >= 0 && idx < sources.length - 1, `${requiredSource} must precede ** SPA fallback`);
-    assert.equal(rewrites[idx].run?.serviceId, 'raone-ai-backend');
-  }
+  assert.deepEqual(rewrites, [{ source: '**', destination: '/index.html' }]);
+  assert.equal(JSON.stringify(firebaseJson).includes('raone-ai-backend'), false);
 
   // 5. Lightweight SVG favicon + SEO / Git line-ending hygiene
   const indexHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf-8');

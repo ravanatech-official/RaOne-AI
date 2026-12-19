@@ -34,6 +34,8 @@ import {
 } from './utils/sseParser.ts';
 import type { SettingsSectionId } from './types/settings.ts';
 import { subscribeUniversalSettings } from './utils/settingsClient.ts';
+import { getCapabilities } from './utils/backendMode.ts';
+import { ZeroCostNotice, ZeroCostStudioBanner } from './components/ZeroCostNotice.tsx';
 
 const SettingsModal = React.lazy(() =>
   import('./components/SettingsModal.tsx').then((m) => ({ default: m.SettingsModal }))
@@ -1661,14 +1663,21 @@ export default function App() {
 
       <Suspense fallback={null}>
         {/* Subscription Plans Modal (Free, Plus, Ultimate) */}
-        {isUpgradeModalOpen && (
-          <UpgradeModal
-            isOpen={isUpgradeModalOpen}
-            onClose={() => setIsUpgradeModalOpen(false)}
-            currentPlan={currentPlan}
-            onPlanChanged={(newPlan) => setCurrentPlan(newPlan)}
-          />
-        )}
+        {isUpgradeModalOpen &&
+          (getCapabilities().billing === 'off' ? (
+            <ZeroCostNotice
+              title="Free in zero-cost mode"
+              message="Paid plans and billing are not available in zero-cost mode. RaOne AI runs free: add your own free Gemini, Groq or OpenRouter API key in Settings (it stays on this device only) and chat directly with the provider."
+              onClose={() => setIsUpgradeModalOpen(false)}
+            />
+          ) : (
+            <UpgradeModal
+              isOpen={isUpgradeModalOpen}
+              onClose={() => setIsUpgradeModalOpen(false)}
+              currentPlan={currentPlan}
+              onPlanChanged={(newPlan) => setCurrentPlan(newPlan)}
+            />
+          ))}
 
         {/* Google AI Studio Developer Workbench & Model Playground */}
         {isGoogleAIStudioOpen && (
@@ -1679,6 +1688,9 @@ export default function App() {
         )}
 
         {/* Leonardo AI Vision Studio (Silicon Valley Grade T2I Engine) */}
+        {isVisionStudioOpen && getCapabilities().mediaGeneration === 'off' && (
+          <ZeroCostStudioBanner feature="image" />
+        )}
         {isVisionStudioOpen && (
           <LeonardoVisionStudio
             isOpen={isVisionStudioOpen}
@@ -1687,6 +1699,9 @@ export default function App() {
         )}
 
         {/* RaOne Cinema Studio (Leonardo AI Motion & Video Diffusion Engine) */}
+        {isMotionStudioOpen && getCapabilities().mediaGeneration === 'off' && (
+          <ZeroCostStudioBanner feature="video" />
+        )}
         {isMotionStudioOpen && (
           <LeonardoMotionStudio
             isOpen={isMotionStudioOpen}
@@ -1695,6 +1710,9 @@ export default function App() {
         )}
 
         {/* RaOne Suno Audio Studio (AI Music & Vocals Synthesis) */}
+        {isAudioStudioOpen && getCapabilities().mediaGeneration === 'off' && (
+          <ZeroCostStudioBanner feature="music / voice" />
+        )}
         {isAudioStudioOpen && (
           <SunoAudioStudio
             isOpen={isAudioStudioOpen}

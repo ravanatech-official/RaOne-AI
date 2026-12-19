@@ -1,39 +1,63 @@
-name: Deploy RaOne AI (Cloud Run + Firebase Hosting)
+# RaOne-AI — zero-cost, keyless deploy (mirrors RavanaTek pattern, 2026-12-19).
+#
+# What changed vs the old workflow:
+#   - Cloud Run job REMOVED. No billing, no --allow-unauthenticated re-publicising
+#     of the private raone-ai-backend service. Backend features degrade to
+#     local / BYOK / demo mode client-side (see BACKEND-ZERO-COST-ASSESSMENT.md).
+#   - No long-lived SA JSON, no FIREBASE_TOKEN, no GEMINI/GROQ/TENANT secret refs.
+#     Auth is Workload Identity Federation only, scoped to
+#     ravanatech-official/RaOne-AI + refs/heads/main.
+#   - All actions SHA-pinned. Deploy job is skipped on pull requests.
+#   - Deploy scope is hosting:raone-ai + firestore:rules (raone-db) ONLY.
+#     storage.rules is intentionally not deployed here (deny-all already live;
+#     changing it is a separate, reviewed change).
+#
+# After two successful WIF deploys (merge + manual re-proof), delete the repo
+# secrets FIREBASE_SERVICE_ACCOUNT_RAONEAI, GCP_SA_KEY, VITE_API_BASE_URL and
+# (if Gemini/Groq server keys are retired) GEMINI_API_KEY, GROQ_API_KEY,
+# TENANT_ENCRYPTION_SECRET. Do not delete them before the proof.
+
+name: Deploy RaOne AI (Zero-Cost Firebase Hosting + Rules)
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
-      - master
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: deploy-raone-ai-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   PROJECT_ID: ravanatek
-  REGION: asia-southeast1
-  CLOUD_RUN_SERVICE: raone-ai-backend
-  FIRESTORE_DATABASE_ID: raone-db
   HOSTING_SITE: raone-ai
+  FIRESTORE_DATABASE_ID: raone-db
 
 jobs:
   ci_build_and_test:
     name: Lint, Test & Build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
-          cache: 'npm'
+          node-version: "24"
+          cache: npm
 
       - name: Install Dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: TypeScript Typecheck
         run: npm run lint
@@ -47,159 +71,62 @@ jobs:
       - name: Build Production Frontend (dist/)
         run: npm run build
         env:
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || '' }}
-          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY || secrets.VITE_FIREBASE_API_KEY }}
+          # Zero-cost mode: no separate API origin. /api/* is not served by
+          # Hosting; the client must feature-flag backend calls (see
+          # BACKEND-ZERO-COST-ASSESSMENT.md) instead of calling a dead origin.
+          VITE_API_BASE_URL: ""
+          VITE_BACKEND_MODE: ${{ vars.VITE_BACKEND_MODE || 'zero-cost' }}
+          # Firebase web config is public client config (not a secret).
+          # Unset vars fall back to firebase-applet-config.json in src/lib/firebase.ts.
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY || '' }}
           VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN || 'ravanatek.firebaseapp.com' }}
           VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID || 'ravanatek' }}
           VITE_FIREBASE_STORAGE_BUCKET: ${{ vars.VITE_FIREBASE_STORAGE_BUCKET || 'ravanatek.firebasestorage.app' }}
           VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ vars.VITE_FIREBASE_MESSAGING_SENDER_ID || '939944415589' }}
-          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID || secrets.VITE_FIREBASE_APP_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID || '' }}
           VITE_FIREBASE_DATABASE_ID: ${{ vars.VITE_FIREBASE_DATABASE_ID || 'raone-db' }}
           VITE_FIREBASE_MEASUREMENT_ID: ${{ vars.VITE_FIREBASE_MEASUREMENT_ID || '' }}
 
       - name: Upload Frontend Build Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-bundle
           path: dist
           retention-days: 1
 
-  deploy_cloud_run:
-    name: Deploy Backend to Google Cloud Run
-    needs: ci_build_and_test
-    if: ${{ vars.SKIP_CLOUD_RUN != 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check Cloud Run Credentials
-        id: creds
-        env:
-          SA_JSON: ${{ secrets.GCP_SA_KEY || secrets.FIREBASE_SERVICE_ACCOUNT_RAVANATEK || secrets.FIREBASE_SERVICE_ACCOUNT_RAONEAI || secrets.FIREBASE_SERVICE_ACCOUNT }}
-          WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-        run: |
-          if [ -n "$SA_JSON" ]; then
-            echo "auth_mode=sa" >> "$GITHUB_OUTPUT"
-          elif [ -n "$WIF_PROVIDER" ]; then
-            echo "auth_mode=wif" >> "$GITHUB_OUTPUT"
-          else
-            echo "auth_mode=none" >> "$GITHUB_OUTPUT"
-            echo "::warning::No GCP_SA_KEY / FIREBASE_SERVICE_ACCOUNT or GCP_WORKLOAD_IDENTITY_PROVIDER secret found. Skipping Cloud Run deploy."
-          fi
-
-      - name: Checkout Code
-        if: ${{ steps.creds.outputs.auth_mode != 'none' }}
-        uses: actions/checkout@v4
-
-      - name: Authenticate to Google Cloud (Service Account Key)
-        if: ${{ steps.creds.outputs.auth_mode == 'sa' }}
-        uses: google-github-actions/auth@v2
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY || secrets.FIREBASE_SERVICE_ACCOUNT_RAVANATEK || secrets.FIREBASE_SERVICE_ACCOUNT_RAONEAI || secrets.FIREBASE_SERVICE_ACCOUNT }}
-
-      - name: Authenticate to Google Cloud (Workload Identity Federation)
-        if: ${{ steps.creds.outputs.auth_mode == 'wif' }}
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-
-      - name: Setup Google Cloud SDK
-        if: ${{ steps.creds.outputs.auth_mode != 'none' }}
-        uses: google-github-actions/setup-gcloud@v2
-        with:
-          project_id: ${{ env.PROJECT_ID }}
-
-      - name: Deploy raone-ai-backend to Cloud Run
-        if: ${{ steps.creds.outputs.auth_mode != 'none' }}
-        env:
-          GCS_BUCKET_VALUE: ${{ vars.GCS_BUCKET_NAME || 'ravanatek-raone-ai-storage' }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          TENANT_ENCRYPTION_SECRET: ${{ secrets.TENANT_ENCRYPTION_SECRET }}
-          RUNTIME_SA: ${{ vars.CLOUD_RUN_SERVICE_ACCOUNT || 'raone-backend-sa@ravanatek.iam.gserviceaccount.com' }}
-        run: |
-          ENV_VARS="^@^NODE_ENV=production@STORAGE_BACKEND=cloud@FIREBASE_PROJECT_ID=${PROJECT_ID}@FIRESTORE_DATABASE_ID=${FIRESTORE_DATABASE_ID}@REQUIRE_FIREBASE_AUTH=true@STRICT_FRAME_DENY=true@GCS_BUCKET_NAME=${GCS_BUCKET_VALUE}@PUBLIC_APP_URL=https://${HOSTING_SITE}.web.app@ALLOWED_ORIGINS=https://${HOSTING_SITE}.web.app,https://${HOSTING_SITE}.firebaseapp.com"
-
-          if [ -n "$GEMINI_API_KEY" ]; then
-            ENV_VARS="${ENV_VARS}@GEMINI_API_KEY=${GEMINI_API_KEY}"
-          else
-            ENV_VARS="${ENV_VARS}@GEMINI_API_KEY="
-          fi
-          if [ -n "$GROQ_API_KEY" ]; then
-            ENV_VARS="${ENV_VARS}@GROQ_API_KEY=${GROQ_API_KEY}"
-          fi
-          if [ -n "$OPENROUTER_API_KEY" ]; then
-            ENV_VARS="${ENV_VARS}@OPENROUTER_API_KEY=${OPENROUTER_API_KEY}"
-          fi
-          if [ -n "$OPENAI_API_KEY" ]; then
-            ENV_VARS="${ENV_VARS}@OPENAI_API_KEY=${OPENAI_API_KEY}"
-          fi
-          if [ -n "$ANTHROPIC_API_KEY" ]; then
-            ENV_VARS="${ENV_VARS}@ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}"
-          fi
-          if [ -n "$TENANT_ENCRYPTION_SECRET" ]; then
-            ENV_VARS="${ENV_VARS}@TENANT_ENCRYPTION_SECRET=${TENANT_ENCRYPTION_SECRET}"
-          fi
-
-          SA_FLAG=""
-          if [ -n "$RUNTIME_SA" ]; then
-            SA_FLAG="--service-account=${RUNTIME_SA}"
-          fi
-
-          gcloud run deploy "${CLOUD_RUN_SERVICE}" \
-            --source . \
-            --project "${PROJECT_ID}" \
-            --region "${REGION}" \
-            --platform managed \
-            --allow-unauthenticated \
-            --quiet \
-            --port 8080 \
-            --cpu 1 \
-            --memory 1Gi \
-            --cpu-boost \
-            --concurrency 80 \
-            --timeout 300 \
-            --min-instances 0 \
-            --max-instances 3 \
-            ${SA_FLAG} \
-            --update-env-vars "${ENV_VARS}"
-
   deploy_firebase:
     name: Deploy Firebase Hosting & Firestore Rules
-    needs: [ci_build_and_test, deploy_cloud_run]
-    if: ${{ always() && needs.ci_build_and_test.result == 'success' && (needs.deploy_cloud_run.result == 'success' || needs.deploy_cloud_run.result == 'skipped') }}
+    needs: [ci_build_and_test]
+    # Deploy-skip on PRs: PRs run CI only. WIF provider also only trusts
+    # refs/heads/main, so a PR could not authenticate even if this guard broke.
+    if: ${{ github.event_name != 'pull_request' && !cancelled() && needs.ci_build_and_test.result == 'success' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download Built Frontend (dist/)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist-bundle
           path: dist
 
-      - name: Deploy Hosting (raone-ai.web.app) & Firestore Rules
-        env:
-          SA_JSON: ${{ secrets.GCP_SA_KEY || secrets.FIREBASE_SERVICE_ACCOUNT_RAVANATEK || secrets.FIREBASE_SERVICE_ACCOUNT_RAONEAI || secrets.FIREBASE_SERVICE_ACCOUNT }}
-          FB_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
-        run: |
-          if [ -n "$SA_JSON" ]; then
-            printf '%s' "$SA_JSON" > "${RUNNER_TEMP}/firebase-sa.json"
-            export GOOGLE_APPLICATION_CREDENTIALS="${RUNNER_TEMP}/firebase-sa.json"
-            npx --yes firebase-tools deploy \
-              --only "hosting:${HOSTING_SITE},firestore:rules" \
-              --project "${PROJECT_ID}" \
-              --non-interactive
-            rm -f "${RUNNER_TEMP}/firebase-sa.json"
-          elif [ -n "$FB_TOKEN" ]; then
-            npx --yes firebase-tools deploy \
-              --only "hosting:${HOSTING_SITE},firestore:rules" \
-              --token "${FB_TOKEN}" \
-              --project "${PROJECT_ID}" \
-              --non-interactive
-          else
-            echo "::warning::No GCP_SA_KEY / FIREBASE_SERVICE_ACCOUNT or FIREBASE_TOKEN secret found. Build succeeded, but deploy was skipped. Add GCP_SA_KEY in GitHub Repo Settings -> Secrets and variables -> Actions."
-          fi
+      - name: Authenticate to Google Cloud (WIF keyless)
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: projects/939944415589/locations/global/workloadIdentityPools/github/providers/raoneai-repo
+          service_account: raoneai-ci-deployer@ravanatek.iam.gserviceaccount.com
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install Firebase CLI
+        run: npm install -g firebase-tools@16.0.1
+
+      - name: Deploy Hosting (raone-ai site ONLY) & Firestore Rules (raone-db)
+        run: firebase deploy --only "hosting:${{ env.HOSTING_SITE }},firestore:rules" --project "${{ env.PROJECT_ID }}" --non-interactive

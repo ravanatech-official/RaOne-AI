@@ -1,6 +1,8 @@
 import { auth } from '../lib/firebase.ts';
 import { getDemoAccessToken, clearDemoSession } from '../lib/demoSession.ts';
 import { getApiBaseUrl } from './api.ts';
+import { isZeroCostMode } from './backendMode.ts';
+import { handleZeroCostApiRequest } from './apiRouter.ts';
 
 let installed = false;
 
@@ -80,6 +82,36 @@ export function installAuthenticatedApiFetch(): void {
 
     if (!isApiRequest) {
       return originalFetch(targetInput, init);
+    }
+
+    if (isZeroCostMode()) {
+      // No backend behind Hosting: answer /api/* locally (BYOK chat,
+      // device-only keys/settings, typed-unavailable for the rest).
+      // Never fetch /api/* from Hosting — it returns 200 + index.html.
+      let pathWithQuery = '/api';
+      let effectiveInit: RequestInit | undefined = init;
+      if (typeof input === 'string') {
+        const base = getApiBaseUrl();
+        pathWithQuery = base && input.startsWith(base) ? input.slice(base.length) : input;
+      } else if (input instanceof Request) {
+        const parsed = new URL(input.url, window.location.origin);
+        pathWithQuery = `${parsed.pathname}${parsed.search}`;
+        if (!effectiveInit) {
+          effectiveInit = {
+            method: input.method,
+            headers: input.headers,
+            body:
+              input.method === 'GET' || input.method === 'HEAD'
+                ? undefined
+                : await input.clone().text().catch(() => undefined),
+          };
+        }
+      } else if (input instanceof URL) {
+        pathWithQuery = `${input.pathname}${input.search}`;
+      }
+      return handleZeroCostApiRequest(pathWithQuery, effectiveInit, (url, fetchInit) =>
+        originalFetch(url, fetchInit)
+      );
     }
 
     const headers = new Headers(

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { multiFactor } from 'firebase/auth';
 import { auth, logoutUser } from '../lib/firebase';
 import { resolveApiUrl } from '../utils/api';
+import { isZeroCostMode } from '../utils/backendMode';
 import {
   readLocalLlmConfig,
   saveLocalLlmConfig,
@@ -2173,6 +2174,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {/* API Keys Configuration */}
                 <div className="space-y-3.5">
                   <div className="text-sm font-semibold text-white">Direct / Standalone API Keys (Optional Fallbacks)</div>
+                  {isZeroCostMode() && (
+                    <div className="text-xs leading-relaxed text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                      Zero-cost mode: chat uses your own free Gemini, Groq or OpenRouter key,
+                      called directly from this browser. Keys are kept in this tab's session
+                      storage on this device only — never sent to a RaOne server (there is
+                      none) and cleared when the tab closes. Other provider keys below are
+                      not stored or used in this mode.
+                    </div>
+                  )}
 
                   <div>
                     <div className="flex items-center justify-between mb-1">
